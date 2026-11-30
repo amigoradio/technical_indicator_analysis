@@ -47,7 +47,7 @@ def _scale_rows(frame: pd.DataFrame, day: date) -> dict[str, float]:
             if row["_date"] == day and pd.notna(row["_shares"])}
 
 
-def _nav_rows(frame: pd.DataFrame, days: tuple[date, date]) -> dict[tuple[str, date], float]:
+def _nav_rows(frame: pd.DataFrame, days: tuple[date, ...]) -> dict[tuple[str, date], float]:
     if frame is None or frame.empty:
         return {}
     code_col = _column(frame, ("\u57fa\u91d1\u4ee3\u7801", "\u8bc1\u5238\u4ee3\u7801"))
@@ -63,6 +63,36 @@ def _nav_rows(frame: pd.DataFrame, days: tuple[date, date]) -> dict[tuple[str, d
     return result
 
 
+def _historical_nav(api, codes: set[str], start: date, end: date,
+                    interval: float) -> dict[tuple[str, date], float]:
+    result = {}
+    for code in codes:
+        try:
+            frame = api.fund_etf_fund_info_em(
+                fund=code, start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d")
+            )
+            if frame is None or frame.empty:
+                continue
+            date_col = _column(frame, ("净值日期", "日期"))
+            nav_col = _column(frame, ("单位净值",))
+            dates = pd.to_datetime(frame[date_col], errors="coerce").dt.date
+            values = pd.to_numeric(frame[nav_col], errors="coerce")
+            result.update({(code, day): float(value) for day, value in zip(dates, values)
+                           if pd.notna(day) and start <= day <= end and pd.notna(value)})
+        except Exception:
+            logger.warning("ETF %s 单位净值查询失败", code)
+        time.sleep(max(0.0, interval))
+    return result
+
+
+def _label(total: float, previous_average: float) -> str | None:
+    if total > 300 and previous_average > 0 and total >= 2 * previous_average:
+        return "国家队大幅加仓" if total > 500 else "国家队加仓"
+    if total < -300 and previous_average < 0 and abs(total) >= 2 * abs(previous_average):
+        return "国家队大幅减仓" if total < -500 else "国家队减仓"
+    return None
+
+
 def collect_etf_flow(target: date, *, path: Path = ETF_FILE, api=None,
                      interval: float = 1.0) -> EtfFlowInfo | None:
     """Fetch two sessions of exchange scale and current/prior unit NAV."""
@@ -71,16 +101,17 @@ def collect_etf_flow(target: date, *, path: Path = ETF_FILE, api=None,
     sessions = trading_calendar(target - timedelta(days=15), target)
     days = [row.calendar_date for row in sessions.itertuples()
             if int(row.is_trading_day) == 1 and row.calendar_date <= target]
-    if len(days) < 2:
+    if len(days) < 12:
         return None
-    previous, current = days[-2], days[-1]
+    days = days[-12:]
+    current = days[-1]
     api = api
     if api is None:
         import akshare as api
     scale = {}
     for market, function in ((1, api.fund_etf_scale_sse), (2, api.fund_scale_daily_szse)):
         codes = set(config.loc[config["市场"] == market, "代码"])
-        for day in (previous, current):
+        for day in days:
             try:
                 if market == 1:
                     frame = function(date=day.strftime("%Y%m%d"))
@@ -92,26 +123,27 @@ def collect_etf_flow(target: date, *, path: Path = ETF_FILE, api=None,
             except Exception:
                 logger.warning("ETF %s 规模查询失败：%s", day, type(function).__name__)
             time.sleep(max(0.0, interval))
-    nav = _nav_rows(api.fund_etf_fund_daily_em(), (previous, current))
-    rows = []
-    for row in config.itertuples(index=False):
-        today_shares, old_shares = scale.get((row.代码, current)), scale.get((row.代码, previous))
-        unit_nav = nav.get((row.代码, current))
-        if today_shares is None or old_shares is None or unit_nav is None:
-            continue
-        rows.append((row.类型, (today_shares - old_shares) * unit_nav / 1e8))
-    if not rows:
+    codes = set(config["代码"])
+    nav = _historical_nav(api, codes, days[0], current, interval)
+    daily_totals = []
+    latest_by_type = {kind: 0.0 for kind in TYPES}
+    for day_index in range(1, len(days)):
+        day, previous = days[day_index], days[day_index - 1]
+        totals = {kind: 0.0 for kind in TYPES}
+        for row in config.itertuples(index=False):
+            today_shares = scale.get((row.代码, day))
+            old_shares = scale.get((row.代码, previous))
+            unit_nav = nav.get((row.代码, day))
+            if today_shares is not None and old_shares is not None and unit_nav is not None:
+                totals[row.类型] += (today_shares - old_shares) * unit_nav / 1e8
+        daily_totals.append(sum(totals.values()))
+        if day == current:
+            latest_by_type = totals
+    if len(daily_totals) < 11:
         return None
-    totals = {kind: sum(value for item, value in rows if item == kind) for kind in TYPES}
-    total = sum(totals.values())
-    if abs(total) <= 300:
+    total = daily_totals[-1]
+    average = sum(daily_totals[:-1]) / 10
+    label = _label(total, average)
+    if label is None:
         return None
-    if total > 500:
-        label = "国家队大幅加仓"
-    elif total > 300:
-        label = "国家队加仓"
-    elif total < -500:
-        label = "国家队大幅减仓"
-    else:
-        label = "国家队减仓"
-    return EtfFlowInfo(total, tuple((NAMES[kind], round(totals[kind], 2)) for kind in TYPES), label)
+    return EtfFlowInfo(total, tuple((NAMES[kind], round(latest_by_type[kind], 2)) for kind in TYPES), label)

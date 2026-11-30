@@ -15,7 +15,7 @@ from stock_report.analysis import analyze
 from stock_report.config import Settings
 from stock_report.data import DataService, FetchResult, Provider, provider_chain, request
 from stock_report.email import send
-from stock_report.etf_flow import EtfFlowInfo
+from stock_report.etf_flow import EtfFlowInfo, _label
 from stock_report.models import HISTORY_BAR_LIMIT, DailyBar, Stock, validate_bars
 from stock_report.providers import akshare, baostock, longbridge
 from stock_report.report import render
@@ -49,6 +49,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("国家队大幅加仓", text)
         self.assertIn("总净申赎金额 +612.34 亿元", text)
         self.assertIn("沪深300ETF +310.12 亿元", html)
+
+    def test_national_team_etf_flow_requires_twice_previous_average(self):
+        self.assertEqual(_label(601, 300), "国家队大幅加仓")
+        self.assertIsNone(_label(500, 300))
+        self.assertEqual(_label(-601, -300), "国家队大幅减仓")
+        self.assertIsNone(_label(-500, -300))
+        self.assertIsNone(_label(601, -300))
 
     def test_receivers_and_blank_optional_secrets(self):
         os.environ.update(EMAIL_RECEIVERS="a@qq.com, b@163.com,a@qq.com",
