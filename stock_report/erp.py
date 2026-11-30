@@ -188,7 +188,7 @@ def sync_erp(source: ErpSource, now: datetime, *, path: Path = ERP_CSV,
         requested = sorted(sessions)
     result = store.sync(incoming, start=start, end=target, expected_dates=requested,
                         derive=_calculate,
-                        replace=repair, existing=existing)
+                        replace=repair, existing=existing, preserve_newer=scheduled)
     logger.info("%s 已更新 ERP %d 行，保留 %d 行", path, len(incoming), len(result))
 
 

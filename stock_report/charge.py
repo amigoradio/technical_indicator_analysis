@@ -87,6 +87,10 @@ def main() -> int:
     if target is None:
         logger.info("%s 非交易日或尚未收盘，跳过涨跌幅统计", now.date())
         return 0
+    if args.scheduled and target != now.date():
+        logger.warning("目标交易日 %s 与运行日期 %s 不同，实时快照无法核验历史日期，跳过涨跌幅写入",
+                       target, now.date())
+        return 0
     try:
         frame = ak.stock_zh_a_spot_em()
         sync_charge(frame, target)

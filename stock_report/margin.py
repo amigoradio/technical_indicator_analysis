@@ -41,6 +41,7 @@ def margin_info(today: date, path: Path = MARGIN_CSV) -> MarginInfo:
         frame = read_margin(path)
     except Exception:
         return MarginInfo()
+    frame = frame.loc[frame[DATE] <= pd.Timestamp(today)]
     if frame.empty:
         return MarginInfo()
     latest = frame.iloc[-1]
@@ -224,7 +225,7 @@ def sync_margin(
         confirmed = [row[DATE] for row in rows]
         result = store.sync(pd.DataFrame(rows), start=start, end=target,
                             expected_dates=confirmed, derive=lambda frame: _derive(frame, sessions),
-                            replace=repair, existing=existing)
+                            replace=repair, existing=existing, preserve_newer=scheduled)
         logger.info("%s 已核对 %d 个交易日，保留 %d 行，最新日期 %s",
                     path, len(rows), len(result), result[DATE].iloc[-1].date())
     elif not repair:

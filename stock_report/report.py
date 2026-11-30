@@ -1,6 +1,6 @@
 """Render per-instrument technical analysis."""
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import base64
 from io import BytesIO
 from html import escape
@@ -11,6 +11,7 @@ from .data import FetchResult
 from .erp import ErpInfo
 from .fund_flow import FundFlow
 from .margin import MarginInfo
+from .etf_flow import EtfFlowInfo
 from .valuation import Valuation
 
 
@@ -27,6 +28,22 @@ def _margin_number(value: object) -> str:
         return f"{float(value):,.2f}"
     except (TypeError, ValueError):
         return escape(str(value))
+
+
+def _margin_balance_range(value: object) -> str | None:
+    try:
+        balance = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not balance.is_finite() or balance <= 0:
+        return None
+    if balance < 15000:
+        return "底部区间"
+    if balance < 20000:
+        return "中下区间"
+    if balance < 25000:
+        return "中上区间"
+    return "顶部区间"
 
 
 def _charge_chart(info: ChargeInfo) -> str | None:
@@ -235,7 +252,8 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
            erp: ErpInfo | None = None, charge: ChargeInfo | None = None,
            fund_flows: dict[str, FundFlow] | None = None,
            valuations: dict[str, Valuation | None] | None = None,
-           index_rows: list[tuple[str, ...]] | None = None) -> tuple[str, str, str]:
+           index_rows: list[tuple[str, ...]] | None = None,
+           etf_flow: EtfFlowInfo | None = None) -> tuple[str, str, str]:
     period_name = "周K" if frequency == "weekly" else "日K"
     subject = f"股票{period_name}收盘报告 | {target}"
     groups = {"CN": [], "HK": []}
@@ -288,9 +306,13 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
             html.append("<p>融资信息：无法获取数据</p>")
         else:
             status = f"；状态：{margin.status}" if margin.status else ""
+            balance_range = _margin_balance_range(margin.balance)
+            balance_text = f"融资余额 {_margin_number(margin.balance)} 亿元"
+            if balance_range:
+                balance_text += f"（处于{balance_range}）"
             chart = _margin_chart(margin.recent)
             text.extend([
-                f"融资信息：交易日期 {margin.latest_date}；融资余额 { _margin_number(margin.balance) } 亿元；"
+                f"融资信息：交易日期 {margin.latest_date}；{balance_text}；"
                 f"融资净增量 { _margin_number(margin.change) } 亿元；"
                 f"融资余额3年百分比 { _margin_number(margin.percentile_3y) }%；"
                 f"融资余额5年百分比 { _margin_number(margin.percentile_5y) }%{status}",
@@ -302,7 +324,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
             )
             html.append(
                 f"<p>融资信息：交易日期 {escape(str(margin.latest_date))}；"
-                f"融资余额 {_margin_number(margin.balance)} 亿元；"
+                f"{balance_text}；"
                 f"融资净增量 {_margin_number(margin.change)} 亿元；"
                 f"融资余额3年百分比 {_margin_number(margin.percentile_3y)}%；"
                 f"融资余额5年百分比 {_margin_number(margin.percentile_5y)}%"
@@ -316,6 +338,10 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
         erp_line = _erp_text(erp)
         text.append(erp_line)
         html.append(f"<p>{escape(erp_line)}</p>")
+        if etf_flow:
+            details = "；".join(f"{name} {amount:+.2f} 亿元" for name, amount in etf_flow.by_type)
+            text.append(f"{etf_flow.label}；总净申赎金额 {etf_flow.total:+.2f} 亿元；{details}")
+            html.append(f"<p>{escape(etf_flow.label)}；总净申赎金额 {etf_flow.total:+.2f} 亿元；{escape(details)}</p>")
         if charge and charge.rows:
             columns = ("交易日期", "涨幅>5%", "涨幅>9.8%", "跌幅>5%", "跌幅>9.8%", "统计股票总数")
             ice_point = any(day == target and down5 > 2000

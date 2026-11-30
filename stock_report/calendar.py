@@ -1,8 +1,10 @@
 """A-share trading-calendar lookup with an AkShare/BaoStock fallback."""
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 import logging
+import os
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -67,20 +69,36 @@ def resolve_target(
     now,
     *,
     scheduled: bool = False,
+    weekly: bool = False,
     close_hour: int = 16,
     akshare_api: Any | None = None,
 ) -> date | None:
     """Resolve the report session for scheduled or manually triggered Actions."""
+    planned = os.getenv("SCHEDULED_FOR") if scheduled else None
+    if planned:
+        scheduled_at = datetime.fromisoformat(planned)
+        if scheduled_at.utcoffset() is None:
+            raise ValueError("SCHEDULED_FOR 必须包含时区")
+        now = scheduled_at.astimezone(ZoneInfo("Asia/Shanghai"))
     today = now.date()
+    if scheduled and weekly:
+        # weekly-close is scheduled for Friday. A delayed run still targets
+        # the week of the most recent Friday, even if it starts next week.
+        friday = today - timedelta(days=(today.weekday() - 4) % 7)
+        monday = friday - timedelta(days=4)
+        calendar = trading_calendar(monday, friday, akshare_api=akshare_api)
+        sessions = calendar.loc[calendar["is_trading_day"] == 1, "calendar_date"]
+        return max(sessions, default=None)
+
     calendar = trading_calendar(today - timedelta(days=31), today, akshare_api=akshare_api)
     trading = [row.calendar_date for row in calendar.itertuples()
                if int(row.is_trading_day) == 1 and row.calendar_date <= today]
-    if scheduled:
-        return today if today in trading else None
+    if scheduled and today not in trading:
+        return None
     local_time = now.replace(tzinfo=None).time()
-    # 16:00 exactly is still treated as intraday. Only times strictly after
-    # 16:00 use today's session, matching the manual Actions rule.
-    if today in trading and local_time > time(close_hour):
+    # The morning cron uses the previous session, even if the runner starts after close.
+    # Scheduled callers without cron metadata retain their date-only behavior.
+    if today in trading and ((scheduled and not planned) or local_time > time(close_hour)):
         return today
     previous = [day for day in trading if day < today]
     return previous[-1] if previous else None

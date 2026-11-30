@@ -55,6 +55,7 @@ class CsvStore:
         derive: Callable[[pd.DataFrame], pd.DataFrame],
         replace: bool = False,
         existing: pd.DataFrame | None = None,
+        preserve_newer: bool = False,
     ) -> pd.DataFrame:
         """Validate coverage, upsert or replace, trim the date range and save atomically."""
         incoming = self._normalize(incoming, strict=True)
@@ -68,6 +69,8 @@ class CsvStore:
         if not replace:
             existing = self.read() if existing is None else existing
             if not existing.empty:
+                if preserve_newer:
+                    end = max(end, existing[self.date_column].max().date())
                 incoming = self._normalize(
                     pd.concat([existing, incoming], ignore_index=True), strict=True)
         retained = incoming.loc[incoming[self.date_column].between(

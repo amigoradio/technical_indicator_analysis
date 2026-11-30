@@ -9,10 +9,13 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
 from stock_report.analysis import analyze
 from stock_report.config import Settings
 from stock_report.data import DataService, FetchResult, Provider, provider_chain, request
 from stock_report.email import send
+from stock_report.etf_flow import EtfFlowInfo
 from stock_report.models import HISTORY_BAR_LIMIT, DailyBar, Stock, validate_bars
 from stock_report.providers import akshare, baostock, longbridge
 from stock_report.report import render
@@ -39,6 +42,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.settings.receivers, ("sender@qq.com",))
         self.assertEqual(self.settings.sender_name, "可爱炒股小秘")
         self.assertNotIn("test-only-password", repr(self.settings))
+
+    def test_report_shows_national_team_etf_flow(self):
+        info = EtfFlowInfo(612.34, (("沪深300ETF", 310.12), ("上证50ETF", 302.22)), "国家队大幅加仓")
+        _, text, html = render([], TARGET, etf_flow=info)
+        self.assertIn("国家队大幅加仓", text)
+        self.assertIn("总净申赎金额 +612.34 亿元", text)
+        self.assertIn("沪深300ETF +310.12 亿元", html)
 
     def test_receivers_and_blank_optional_secrets(self):
         os.environ.update(EMAIL_RECEIVERS="a@qq.com, b@163.com,a@qq.com",
@@ -385,6 +395,31 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(main(), 0)
         mail.assert_called_once()
         self.assertEqual(service.return_value.fetch.call_args.args[1], date(2026, 11, 6))
+
+    @patch("stock_report.calendar.trading_calendar")
+    @patch("stock_report.__main__.send")
+    @patch("stock_report.__main__.DataService")
+    @patch("stock_report.__main__.datetime")
+    def test_scheduled_weekly_report_uses_last_session_of_planned_week(self, clock, service, mail, calendar):
+        os.environ["REPORT_FREQUENCY"] = "weekly"
+        service.return_value.fetch.side_effect = lambda stock, target: FetchResult(stock, [], error="无数据")
+        monday, thursday, friday = date(2026, 11, 23), date(2026, 11, 26), date(2026, 11, 27)
+        for run_day, friday_open, expected in (
+            (friday, 1, friday),
+            (friday, 0, thursday),
+            (date(2026, 11, 28), 1, friday),
+            (date(2026, 11, 30), 1, friday),
+        ):
+            with self.subTest(run_day=run_day, friday_open=friday_open):
+                clock.now.return_value = datetime.combine(run_day, datetime.min.time(), ZoneInfo("Asia/Shanghai"))
+                calendar.return_value = pd.DataFrame({
+                    "calendar_date": [thursday, friday], "is_trading_day": [1, friday_open],
+                })
+                self.assertEqual(main(["--scheduled"]), 0)
+                calendar.assert_called_with(monday, friday, akshare_api=None)
+                self.assertEqual(service.return_value.fetch.call_args.args[1], expected)
+                mail.assert_called_once()
+                mail.reset_mock()
 
     @patch("stock_report.__main__.send")
     @patch("stock_report.__main__.DataService")

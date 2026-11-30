@@ -6,12 +6,13 @@ import os
 import sys
 from zoneinfo import ZoneInfo
 
-from .config import Settings
+from .config import Settings, value
 from .calendar import resolve_target
 from .charge import read_charge
 from .data import DataService, FetchResult
 from .email import send
 from .erp import read_erp_info
+from .etf_flow import collect_etf_flow
 from .fund_flow import collect_fund_flows
 from .margin import margin_info
 from .pepb import read_weekly_rows
@@ -22,17 +23,21 @@ logger = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="股票日K收盘邮件任务")
+    parser = argparse.ArgumentParser(description="股票收盘邮件任务")
     parser.add_argument("--force-run", action="store_true")
     parser.add_argument("--scheduled", action="store_true",
-                        help="由定时 Actions 触发，非交易日直接跳过")
+                        help="由定时 Actions 触发")
     args = parser.parse_args(argv if argv is not None else [])
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stdout, force=True)
     try:
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
-        target = resolve_target(now, scheduled=args.scheduled)
+        weekly = value("REPORT_FREQUENCY", "daily").lower() == "weekly"
+        target = resolve_target(now, scheduled=args.scheduled, weekly=weekly)
         if target is None:
-            logger.info("%s 不是交易日，或手动运行尚未收盘，跳过定时任务", now.date())
+            if args.scheduled and weekly:
+                logger.info("计划运行对应的一周没有交易日，跳过周报")
+            else:
+                logger.info("无可用目标交易日，跳过报告")
             return 0
         logger.info("步骤 1/4：读取并验证 Secret 配置")
         settings = Settings.from_env()
@@ -81,12 +86,20 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, ValueError) as exc:
                 logger.warning("行业估值读取失败（%s）", type(exc).__name__)
         try:
-            financing = margin_info(now.date()) if settings.frequency == "daily" else None
-            erp = read_erp_info(now.date()) if settings.frequency == "daily" else None
+            fundamentals_date = target if args.scheduled else now.date()
+            financing = margin_info(fundamentals_date) if settings.frequency == "daily" else None
+            erp = read_erp_info(fundamentals_date) if settings.frequency == "daily" else None
             charge = read_charge(target=target) if settings.frequency == "daily" else None
+            etf_flow = None
+            if settings.frequency == "daily":
+                try:
+                    etf_flow = collect_etf_flow(target)
+                except Exception as exc:
+                    logger.warning("ETF 净申赎数据不可用（%s），继续生成报告", type(exc).__name__)
             subject, text, html = render(results, target, report_errors, settings.range_days,
                                          settings.frequency, financing, erp=erp, charge=charge,
-                                         fund_flows=fund_flows, valuations=valuations, index_rows=index_rows)
+                                         fund_flows=fund_flows, valuations=valuations, index_rows=index_rows,
+                                         etf_flow=etf_flow)
         except Exception as exc:
             report_errors += (f"报告生成失败：{type(exc).__name__}",)
             subject = f"股票日K收盘报告（报告生成异常）| {target}"
