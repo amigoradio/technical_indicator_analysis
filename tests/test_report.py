@@ -227,6 +227,18 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(call.kwargs["frequency"], "w")
         self.assertNotIn("tradestatus", call.args[1])
 
+    def test_akshare_hk_daily_uses_sina_when_eastmoney_fails(self):
+        sdk = MagicMock()
+        sdk.stock_hk_hist.side_effect = AttributeError("upstream error")
+        sdk.stock_hk_daily.return_value = pd.DataFrame([
+            {"date": day, "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}
+            for day in (TARGET - timedelta(days=1), TARGET, TARGET + timedelta(days=1))
+        ])
+        with patch.dict("sys.modules", {"akshare": sdk}):
+            bars = akshare.fetch(Stock.parse("hk09988"), TARGET, TARGET)
+        sdk.stock_hk_daily.assert_called_once_with(symbol="09988", adjust="")
+        self.assertEqual([(bar.date, bar.volume) for bar in bars], [(TARGET, 100)])
+
     def test_akshare_unit_normalization(self):
         sdk = MagicMock()
         frame = MagicMock()

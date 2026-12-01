@@ -30,8 +30,18 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
     kwargs = dict(period=frequency, start_date=start.strftime("%Y%m%d"),
                   end_date=end.strftime("%Y%m%d"), adjust="")
     if stock.market == "HK":
-        api = ak.stock_hk_hist
-        kwargs["symbol"] = stock.code[2:]
+        symbol = stock.code[2:]
+        try:
+            bars = _to_bars(ak.stock_hk_hist(symbol=symbol, **kwargs), stock)
+            return validate_bars(bars, end, allow_previous=True)
+        except Exception as exc:
+            if frequency != "daily":
+                raise
+            logger.warning("港股 %s 东方财富 stock_hk_hist 不可用（%s），尝试新浪 stock_hk_daily",
+                           stock.code, type(exc).__name__)
+        frame = ak.stock_hk_daily(symbol=symbol, adjust="")
+        bars = [bar for bar in _to_bars(frame, stock) if start <= bar.date <= end]
+        return validate_bars(bars, end, allow_previous=True)
     elif stock.is_etf:
         # fund_etf_hist_em is required for ETFs; stock_zh_a_hist is the
         # ordinary-share endpoint and returns empty data for some ETFs.

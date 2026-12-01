@@ -79,10 +79,15 @@ def quote_request(method: str, *args, **kwargs):
 
     # Workers share an OS lock that releases even if a request times out
     # and its worker is terminated.
+    logger.info("Longbridge %s 等待请求锁", method)
     with FileLock(_QUOTE_LOCK_PATH):
         sleep(_QUOTE_INTERVAL_SECONDS)
-        ctx = QuoteContext(build_config())
+        logger.info("Longbridge %s 初始化认证配置", method)
+        config = build_config()
+        logger.info("Longbridge %s 建立行情连接", method)
+        ctx = QuoteContext(config)
         sleep(_QUOTE_INTERVAL_SECONDS)
+        logger.info("Longbridge %s 调用行情接口", method)
         return getattr(ctx, method)(*args, **kwargs)
 
 
