@@ -119,10 +119,13 @@ class ErpSource:
 
     def bond(self, start: date) -> pd.DataFrame:
         self._pause()
-        frame = self.api.bond_zh_us_rate(start_date=start.strftime("%Y%m%d"))
+        fetch = getattr(self.api, "bond_zh_us_yield_em", None)
+        if fetch is None:
+            fetch = self.api.bond_zh_us_rate
+        frame = fetch(start_date=start.strftime("%Y%m%d"))
         if frame is None or frame.empty:
             return pd.DataFrame(columns=[DATE, BOND])
-        result = pd.DataFrame({DATE: parse_dates(frame.iloc[:, 0]), BOND: _numbers(frame, 3)})
+        result = pd.DataFrame({DATE: parse_dates(frame["日期"]), BOND: _numbers(frame, "中国国债收益率10年")})
         result[DATE] = result[DATE].dt.date
         return result.dropna(subset=[DATE, BOND])
 

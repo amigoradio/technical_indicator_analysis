@@ -69,10 +69,36 @@ def sync_charge(frame: pd.DataFrame, day: date, *, path: Path = CHARGE_CSV) -> N
     store = CsvStore(path, DATE, COLUMNS, float_digits=0)
     existing = store.read(repair=False)
     values = count_snapshot(frame)
+    if values["统计股票总数"] == 0:
+        raise ValueError("A 股快照没有可统计的股票")
     incoming = pd.DataFrame([{DATE: day, **values}])
     start = (pd.Timestamp(day) - pd.DateOffset(years=1)).date()
     store.sync(incoming, start=start, end=day, expected_dates=[day],
                derive=lambda data: data, existing=existing)
+
+
+def fetch_snapshot(api) -> pd.DataFrame:
+    try:
+        frame = api.stock_zh_a_spot_em()
+        if count_snapshot(frame)["统计股票总数"] > 0:
+            return frame
+    except Exception as exc:
+        logger.warning("东方财富 A 股快照不可用（%s），切换新浪", type(exc).__name__)
+    else:
+        logger.warning("东方财富 A 股快照没有可统计的股票，切换新浪")
+
+    fetch = getattr(api, "stock_zh_a_spot_sina", None)
+    if fetch is None:
+        fetch = api.stock_zh_a_spot
+    frame = fetch()
+    if frame is None or frame.empty:
+        raise ValueError("新浪 A 股快照为空")
+    frame = frame.copy()
+    frame["代码"] = frame["代码"].astype(str).str.strip().str.replace(r"^(?:sh|sz|bj)", "", regex=True, case=False)
+    # Sina can represent suspended stocks as zero change instead of a missing quote.
+    if "成交量" in frame:
+        frame.loc[~pd.to_numeric(frame["成交量"], errors="coerce").gt(0), "涨跌幅"] = None
+    return frame
 
 
 def main() -> int:
@@ -92,7 +118,7 @@ def main() -> int:
                        target, now.date())
         return 0
     try:
-        frame = ak.stock_zh_a_spot_em()
+        frame = fetch_snapshot(ak)
         sync_charge(frame, target)
         logger.info("%s 已写入涨跌幅统计", target)
     except Exception:

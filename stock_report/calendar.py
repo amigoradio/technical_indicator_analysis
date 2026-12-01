@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 
 
 def _akshare_dates(api: Any, start: date, end: date) -> pd.DataFrame:
-    frame = api.tool_trade_date_hist_sina()
+    fetch = getattr(api, "calendar_trade_date_hist_sina", None)
+    if fetch is None:
+        fetch = api.tool_trade_date_hist_sina
+    frame = fetch()
     if frame is None or frame.empty or "trade_date" not in frame:
         raise ValueError("AkShare 交易日历为空")
     days = pd.to_datetime(frame["trade_date"], errors="coerce").dt.date
@@ -30,7 +33,12 @@ def _baostock_dates(start: date, end: date) -> pd.DataFrame:
         result = bs.query_trade_dates(start_date=start.isoformat(), end_date=end.isoformat())
         if getattr(result, "error_code", "0") != "0":
             raise RuntimeError("BaoStock 交易日历查询失败")
-        frame = result.get_data()
+        rows = []
+        while result.error_code == "0" and result.next():
+            rows.append(result.get_row_data())
+        if result.error_code != "0":
+            raise RuntimeError("BaoStock 交易日历分页读取失败")
+        frame = pd.DataFrame(rows, columns=result.fields)
         if frame is None or frame.empty:
             raise ValueError("BaoStock 交易日历为空")
         frame["calendar_date"] = pd.to_datetime(frame["calendar_date"], errors="coerce").dt.date
