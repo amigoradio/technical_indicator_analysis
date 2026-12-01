@@ -32,14 +32,16 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
     if stock.market == "HK":
         symbol = stock.code[2:]
         try:
-            bars = _to_bars(ak.stock_hk_hist(symbol=symbol, **kwargs), stock)
+            eastmoney = getattr(ak, "stock_hk_hist_em", None) or ak.stock_hk_hist
+            bars = _to_bars(eastmoney(symbol=symbol, **kwargs), stock)
             return validate_bars(bars, end, allow_previous=True)
         except Exception as exc:
             if frequency != "daily":
                 raise
-            logger.warning("港股 %s 东方财富 stock_hk_hist 不可用（%s），尝试新浪 stock_hk_daily",
+            logger.warning("港股 %s 东方财富历史行情不可用（%s），尝试新浪",
                            stock.code, type(exc).__name__)
-        frame = ak.stock_hk_daily(symbol=symbol, adjust="")
+        sina = getattr(ak, "stock_hk_hist_sina", None) or ak.stock_hk_daily
+        frame = sina(symbol=symbol, adjust="")
         bars = [bar for bar in _to_bars(frame, stock) if start <= bar.date <= end]
         return validate_bars(bars, end, allow_previous=True)
     elif stock.is_etf:

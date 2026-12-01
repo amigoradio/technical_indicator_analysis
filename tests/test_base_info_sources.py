@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import pandas as pd
-from requests.exceptions import ConnectionError
+from requests.exceptions import ConnectionError, JSONDecodeError
 
 from stock_report.calendar import _akshare_dates, _baostock_dates
 from stock_report.charge import count_snapshot, fetch_snapshot
@@ -98,6 +98,36 @@ class BaseInfoSourceTests(unittest.TestCase):
                     else:
                         with self.assertRaises(type(error)):
                             margin.sync_margin(source, now, path=path, repair=repair)
+                    self.assertEqual(path.read_bytes(), saved)
+
+    def test_margin_keeps_csv_when_exchange_returns_non_json(self):
+        now = datetime(2026, 11, 30, 17, tzinfo=margin.SHANGHAI)
+        for failing_api in ("stock_margin_sse", "stock_margin_szse"):
+            with self.subTest(failing_api=failing_api), TemporaryDirectory() as folder:
+                path = Path(folder) / "margin.csv"
+                store = margin.CsvStore(path, margin.DATE, margin.COLUMNS)
+                store._write(pd.DataFrame([{margin.DATE: DAY, margin.BALANCE: 190}])
+                             .reindex(columns=margin.COLUMNS))
+                saved = path.read_bytes()
+                api = SimpleNamespace(
+                    stock_margin_sse=Mock(return_value=pd.DataFrame({
+                        margin.DATE: [DAY], "融资余额": [100 * 1e8],
+                    })),
+                    stock_margin_szse=Mock(),
+                )
+                getattr(api, failing_api).side_effect = JSONDecodeError("Expecting value", "<html>", 0)
+                source = margin.MarginSource(api)
+                with (patch.object(source, "sessions", return_value=[DAY]),
+                      patch.object(margin, "resolve_target", return_value=DAY),
+                      patch.object(margin, "sleep")):
+                    with self.assertLogs(margin.logger, level="WARNING"):
+                        margin.sync_margin(source, now, path=path, scheduled=True)
+                    getattr(api, failing_api).assert_called_once()
+                    if failing_api == "stock_margin_sse":
+                        api.stock_margin_szse.assert_not_called()
+                    self.assertEqual(path.read_bytes(), saved)
+                    with self.assertRaises(JSONDecodeError):
+                        margin.sync_margin(source, now, path=path, repair=True)
                     self.assertEqual(path.read_bytes(), saved)
 
     def test_cni_uses_sina_to_date_official_valuation_after_disconnect(self):

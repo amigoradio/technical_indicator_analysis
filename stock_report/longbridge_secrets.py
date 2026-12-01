@@ -69,7 +69,7 @@ def prepare(repo: str, token: str) -> None:
         if not value(OAUTH_SECRET):
             return
         secret = OAUTH_SECRET
-    elif all(value(name) for name in ("LONGBRIDGE_APP_KEY", "LONGBRIDGE_APP_SECRET", ACCESS_SECRET)):
+    elif all(longbridge.legacy_credentials()):
         secret = ACCESS_SECRET
     else:
         return

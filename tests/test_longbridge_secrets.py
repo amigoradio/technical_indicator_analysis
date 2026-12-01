@@ -19,6 +19,7 @@ class LongbridgeSecretTests(unittest.TestCase):
 
     def test_legacy_refresh_writes_matching_secret_and_feeds_current_run(self):
         legacy = {"LONGBRIDGE_APP_KEY": "key", "LONGBRIDGE_APP_SECRET": "secret",
+                  "LONGBRIDGE_OAUTH_CLIENT_ID": "old-client", renewal.OAUTH_SECRET: "old-cache",
                   renewal.ACCESS_SECRET: "old-token"}
         with patch.dict("os.environ", legacy), patch.object(renewal, "api", return_value={
             "created_at": self.now.isoformat(),

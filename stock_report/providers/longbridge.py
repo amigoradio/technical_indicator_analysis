@@ -26,7 +26,14 @@ def configured() -> bool:
                                       "LONGBRIDGE_APP_SECRET", "LONGBRIDGE_ACCESS_TOKEN"))
 
 
+def legacy_credentials() -> tuple[str, str, str]:
+    return (value("LONGBRIDGE_APP_KEY"), value("LONGBRIDGE_APP_SECRET"),
+            value("LONGBRIDGE_ACCESS_TOKEN"))
+
+
 def oauth_client_id() -> str:
+    if all(legacy_credentials()):
+        return ""
     return value("LONGBRIDGE_OAUTH_CLIENT_ID") or (
         value("LONGBRIDGE_APP_KEY") if not value("LONGBRIDGE_ACCESS_TOKEN") else ""
     )
@@ -63,10 +70,13 @@ def build_config():
                  "LONGBRIDGE_QUOTE_WS_URL", "LONGBRIDGE_TRADE_WS_URL"):
         os.environ.pop(name, None)
     extra = {"enable_print_quote_packages": False}
-    key, secret, token = (value(f"LONGBRIDGE_{name}")
-                          for name in ("APP_KEY", "APP_SECRET", "ACCESS_TOKEN"))
+    credentials = legacy_credentials()
+    if all(credentials):
+        logger.info("Longbridge 使用 API Key 认证")
+        return Config.from_apikey(*credentials, **extra)
     client = oauth_client_id()
     if client:
+        logger.info("Longbridge 使用 OAuth 认证")
         try:
             from longbridge.openapi import OAuthBuilder
 
@@ -83,12 +93,9 @@ def build_config():
             oauth = OAuthBuilder(client).build(reject_interactive_auth)
             return Config.from_oauth(oauth, **extra)
         except Exception as exc:
-            logger.warning("Longbridge OAuth 初始化失败（%s），尝试完整 API Key 三件套", type(exc).__name__)
-            if not all((key, secret, token)):
-                raise RuntimeError("OAuth 不可用，请检查缓存与 SDK 版本") from None
-    if not all((key, secret, token)):
-        raise ValueError("Longbridge 需要完整 API Key 三件套或 OAuth client 与 token cache")
-    return Config.from_apikey(key, secret, token, **extra)
+            logger.warning("Longbridge OAuth 初始化失败（%s）", type(exc).__name__)
+            raise RuntimeError("OAuth 不可用，请检查缓存与 SDK 版本") from None
+    raise ValueError("Longbridge 需要完整 API Key 三件套或 OAuth client 与 token cache")
 
 
 def quote_request(method: str, *args, **kwargs):

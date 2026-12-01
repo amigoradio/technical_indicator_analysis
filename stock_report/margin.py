@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from json import JSONDecodeError
 import logging
 import math
 from pathlib import Path
@@ -23,7 +24,10 @@ CHANGE = "融资净增量"
 PERCENTILES = {3: "融资余额3年百分比", 5: "融资余额5年百分比"}
 COLUMNS = (DATE, BALANCE, CHANGE, *PERCENTILES.values())
 MARGIN_CSV = Path(__file__).resolve().parents[1] / "csv_data" / "margin.csv"
-CONNECTION_ERRORS = (ConnectionError, TimeoutError, requests.ConnectionError, requests.Timeout)
+UNAVAILABLE_RESPONSE_ERRORS = (
+    ConnectionError, TimeoutError, requests.ConnectionError, requests.Timeout,
+    JSONDecodeError, requests.exceptions.JSONDecodeError,
+)
 
 
 @dataclass(frozen=True)
@@ -194,10 +198,10 @@ def sync_margin(
     requested = expected if repair else expected[-3:]
     try:
         sse = source.shanghai(start if repair else requested[0], target)
-    except CONNECTION_ERRORS as exc:
+    except UNAVAILABLE_RESPONSE_ERRORS as exc:
         if repair:
             raise
-        logger.warning("上交所融资接口连接失败，保留现有 CSV：%s", exc)
+        logger.warning("上交所融资接口响应不可用，保留现有 CSV：%s", exc)
         return
     pending = None
     if repair:
@@ -215,10 +219,10 @@ def sync_margin(
             continue
         try:
             szse = source.shenzhen(day)
-        except CONNECTION_ERRORS as exc:
+        except UNAVAILABLE_RESPONSE_ERRORS as exc:
             if repair:
                 raise
-            logger.warning("%s 深交所融资接口连接失败，停止本轮深交所请求：%s", day, exc)
+            logger.warning("%s 深交所融资接口响应不可用，停止本轮深交所请求：%s", day, exc)
             break
         except PublicationPending as exc:
             if not repair:

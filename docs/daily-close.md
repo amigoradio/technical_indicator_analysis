@@ -51,14 +51,14 @@ LONGBRIDGE_PUSH_CANDLESTICK_MODE	K 线推送模式：realtime 或 confirmed（�
 
 PRICE_RANGE_DAYS	顶部/底部判断区间交易日数（默认 60，允许 10-360）；20 日使用 20%/80% 阈值，60 日使用 18%/82%，120 日使用 15%/85%。
 
-传统认证需同时提供三个 Secret。OAuth 需同时提供 client ID 与缓存 Secret；如果只有 App Key 且无 Access Token，兼容将 App Key 视为 OAuth client ID。两种认证均提供时优先 OAuth，初始化失败再尝试完整三件套。
+传统认证需同时提供三个 Secret。两种认证均提供时，完整的 API Key 三件套优先。OAuth 需同时提供 client ID 与缓存 Secret。如果只有 App Key 且无 Access Token，兼容将 App Key 视为 OAuth client ID。
 
 OAuth 缓存来自已完成授权的长桥 SDK，原始文件位置为 `~/.longbridge/openapi/tokens/<client_id>`。可使用参考项目的 `scripts/generate_longbridge_oauth_token.py` 在本地生成，然后将该文件内容转换为 Base64，填入 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`。任务会校验 JSON 格式并恢复至 SDK 约定路径，不会打开浏览器或等待交互授权。
 
 要启用自动续期，在仓库的 Settings → Secrets and variables → Actions 中添加仓库级 Secret `LONGBRIDGE_SECRET_WRITER_TOKEN`。创建 fine-grained PAT 时选择此仓库并授予 Secrets 的 Read and write 权限。日线和周线共用同一个并发组，防止两次运行同时轮换凭证。写回时 GitHub CLI 通过标准输入接收新凭证并加密上传。
 
 - 传统 API Key 模式每隔至少 7 天调用 SDK 续期一次。周期从仓库 Secret 的最后更新时间算起。续期成功后写回 `LONGBRIDGE_ACCESS_TOKEN`，当前运行也会使用新值。
-- OAuth 模式使用 SDK 在实际请求时自动刷新，随后把有变化的 SDK 缓存写回 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`。两种认证均配置时优先维护 OAuth。
+- OAuth 模式使用 SDK 在实际请求时自动刷新，随后把有变化的 SDK 缓存写回 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`。两种认证均配置时，续期也优先使用完整的 API Key 三件套。
 - 若凭证在任务排队期间已更新，这次运行会使用备用行情源。若 SDK 已无法续期，需重新授权并更新初始 Secret。缓存文件包含敏感令牌，不要提交到仓库、写入 Actions cache 或上传为 artifact。
 
 工作流使用 Ubuntu 24.04 + Python 3.12。本地建议 Python 3.12，也支持 Windows Python 3.14。2026-11-13 核实 PyPI 最新版本为 Akshare 1.20.39、Longbridge 5.4.0；依赖使用 `akshare>=1.20.39`、`longbridge>=5.4.0`，不设置版本上限。Baostock 固定为已验证的 `0.9.4`，避免旧版服务器端点导致连接失败。Akshare 要求 Python >=3.11；Longbridge 5.4.0 提供 Windows 和 Linux Python 3.12 安装包（Linux x86_64 要求 glibc >=2.28，Ubuntu 24.04 满足）。Actions 安装时升级依赖并打印三个数据源的实际版本，方便定位后续问题。

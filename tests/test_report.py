@@ -190,6 +190,7 @@ class ReportTests(unittest.TestCase):
 
     def test_native_weekly_provider_arguments(self):
         sdk = MagicMock()
+        del sdk.stock_hk_hist_em
         frame = MagicMock(empty=False)
         frame.to_dict.return_value = [{"date": str(TARGET), "open": 10, "high": 12,
                                        "low": 9, "close": 11, "volume": 100}]
@@ -228,19 +229,27 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("tradestatus", call.args[1])
 
     def test_akshare_hk_daily_uses_sina_when_eastmoney_fails(self):
-        sdk = MagicMock()
-        sdk.stock_hk_hist.side_effect = AttributeError("upstream error")
-        sdk.stock_hk_daily.return_value = pd.DataFrame([
+        frame = pd.DataFrame([
             {"date": day, "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}
             for day in (TARGET - timedelta(days=1), TARGET, TARGET + timedelta(days=1))
         ])
-        with patch.dict("sys.modules", {"akshare": sdk}):
-            bars = akshare.fetch(Stock.parse("hk09988"), TARGET, TARGET)
-        sdk.stock_hk_daily.assert_called_once_with(symbol="09988", adjust="")
-        self.assertEqual([(bar.date, bar.volume) for bar in bars], [(TARGET, 100)])
+        for primary, fallback in (("stock_hk_hist", "stock_hk_daily"),
+                                  ("stock_hk_hist_em", "stock_hk_hist_sina")):
+            with self.subTest(primary=primary):
+                eastmoney = MagicMock(side_effect=AttributeError("upstream error"))
+                sina = MagicMock(return_value=frame)
+                sdk = MagicMock(spec=[primary, fallback])
+                setattr(sdk, primary, eastmoney)
+                setattr(sdk, fallback, sina)
+                with patch.dict("sys.modules", {"akshare": sdk}):
+                    bars = akshare.fetch(Stock.parse("hk09988"), TARGET, TARGET)
+                eastmoney.assert_called_once()
+                sina.assert_called_once_with(symbol="09988", adjust="")
+                self.assertEqual([(bar.date, bar.volume) for bar in bars], [(TARGET, 100)])
 
     def test_akshare_unit_normalization(self):
         sdk = MagicMock()
+        del sdk.stock_hk_hist_em
         frame = MagicMock()
         frame.empty = False
         frame.to_dict.return_value = [{"日期": str(TARGET), "开盘": 10, "最高": 12,
@@ -329,9 +338,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(sdk.Config.from_oauth.call_count, 2)
         self.assertEqual(sdk.Config.from_oauth.call_args.kwargs, {"enable_print_quote_packages": False})
 
-    def test_oauth_failure_falls_back_to_complete_legacy(self):
+    def test_complete_legacy_credentials_skip_oauth(self):
         sdk = MagicMock()
-        os.environ.update(LONGBRIDGE_OAUTH_CLIENT_ID="bad/client", LONGBRIDGE_APP_KEY="key",
+        os.environ.update(LONGBRIDGE_OAUTH_CLIENT_ID="client", LONGBRIDGE_APP_KEY="key",
                           LONGBRIDGE_APP_SECRET="secret", LONGBRIDGE_ACCESS_TOKEN="token")
         with patch.dict("sys.modules", {"longbridge.openapi": sdk}):
             longbridge.build_config()
