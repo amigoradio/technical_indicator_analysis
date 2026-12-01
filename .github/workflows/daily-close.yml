@@ -46,6 +46,19 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --upgrade -r requirements.txt
           python -m pip show akshare baostock longbridge
+      - name: Prepare Longbridge credential renewal
+        id: longbridge_secrets
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          LB_ACTIONS_TOKEN: ${{ github.token }}
+          LONGBRIDGE_SECRET_WRITER_TOKEN: ${{ secrets.LONGBRIDGE_SECRET_WRITER_TOKEN }}
+          LONGBRIDGE_APP_KEY: ${{ secrets.LONGBRIDGE_APP_KEY }}
+          LONGBRIDGE_APP_SECRET: ${{ secrets.LONGBRIDGE_APP_SECRET }}
+          LONGBRIDGE_ACCESS_TOKEN: ${{ secrets.LONGBRIDGE_ACCESS_TOKEN }}
+          LONGBRIDGE_OAUTH_CLIENT_ID: ${{ secrets.LONGBRIDGE_OAUTH_CLIENT_ID }}
+          LONGBRIDGE_OAUTH_TOKEN_CACHE_B64: ${{ secrets.LONGBRIDGE_OAUTH_TOKEN_CACHE_B64 }}
+        run: python -m stock_report.longbridge_secrets prepare
       - name: Restore recent fund flow snapshots
         uses: actions/cache/restore@v5
         with:
@@ -76,6 +89,9 @@ jobs:
           LONGBRIDGE_OAUTH_TOKEN_CACHE_B64: ${{ secrets.LONGBRIDGE_OAUTH_TOKEN_CACHE_B64 }}
           LONGBRIDGE_CONNECTION_COOLDOWN_SECONDS: ${{ secrets.LONGBRIDGE_CONNECTION_COOLDOWN_SECONDS }}
         run: |
+          if [[ -n "${LONGBRIDGE_RENEWED_ACCESS_TOKEN:-}" ]]; then
+            export LONGBRIDGE_ACCESS_TOKEN="$LONGBRIDGE_RENEWED_ACCESS_TOKEN"
+          fi
           args=()
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             args+=(--scheduled)
@@ -85,6 +101,17 @@ jobs:
           else
             python -m stock_report "${args[@]}"
           fi
+      - name: Save refreshed Longbridge OAuth cache
+        if: ${{ !cancelled() && steps.longbridge_secrets.outputs.oauth_updated_at != '' }}
+        timeout-minutes: 2
+        env:
+          LONGBRIDGE_SECRET_WRITER_TOKEN: ${{ secrets.LONGBRIDGE_SECRET_WRITER_TOKEN }}
+          LB_OAUTH_UPDATED_AT: ${{ steps.longbridge_secrets.outputs.oauth_updated_at }}
+          LONGBRIDGE_APP_KEY: ${{ secrets.LONGBRIDGE_APP_KEY }}
+          LONGBRIDGE_ACCESS_TOKEN: ${{ secrets.LONGBRIDGE_ACCESS_TOKEN }}
+          LONGBRIDGE_OAUTH_CLIENT_ID: ${{ secrets.LONGBRIDGE_OAUTH_CLIENT_ID }}
+          LONGBRIDGE_OAUTH_TOKEN_CACHE_B64: ${{ secrets.LONGBRIDGE_OAUTH_TOKEN_CACHE_B64 }}
+        run: python -m stock_report.longbridge_secrets save-oauth
       - name: Save recent fund flow snapshots
         if: ${{ !cancelled() && hashFiles('.cache/daily-fund-flow.json') != '' }}
         uses: actions/cache/save@v5

@@ -42,6 +42,7 @@
 | `LONGBRIDGE_ACCESS_TOKEN` | 传统 API Key 三件套之一 |
 | `LONGBRIDGE_OAUTH_CLIENT_ID` | OAuth 认证的公开 client ID |
 | `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64` | 已授权 SDK token 缓存文件的 Base64 文本，供无交互任务恢复 |
+| `LONGBRIDGE_SECRET_WRITER_TOKEN` | 仅授权当前仓库的 fine-grained GitHub PAT，仓库权限为 Secrets → Read and write |
 
 LONGBRIDGE_STATIC_INFO_TTL_SECONDS	长桥 static_info 进程内缓存秒数（默认 86400，0=不缓存）
 LONGBRIDGE_CONNECTION_COOLDOWN_SECONDS	长桥连接关闭类异常后的冷却秒数（默认 15；冷却期内临时跳过 Longbridge，避免频繁重连）
@@ -54,7 +55,11 @@ PRICE_RANGE_DAYS	顶部/底部判断区间交易日数（默认 60，允许 10-3
 
 OAuth 缓存来自已完成授权的长桥 SDK，原始文件位置为 `~/.longbridge/openapi/tokens/<client_id>`。可使用参考项目的 `scripts/generate_longbridge_oauth_token.py` 在本地生成，然后将该文件内容转换为 Base64，填入 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`。任务会校验 JSON 格式并恢复至 SDK 约定路径，不会打开浏览器或等待交互授权。
 
-缓存包含敏感令牌，不能提交到仓库或上传为 artifact。任务内保留 SDK 刷新后的缓存，后续股票请求复用；GitHub 托管 runner 每次全新启动，不会将刷新结果自动写回 Secret。若缓存过期或 refresh token 轮换，需重新授权并更新缓存 Secret。推荐先用传统三件套完成首次验证。
+要启用自动续期，在仓库的 Settings → Secrets and variables → Actions 中添加仓库级 Secret `LONGBRIDGE_SECRET_WRITER_TOKEN`。创建 fine-grained PAT 时选择此仓库并授予 Secrets 的 Read and write 权限。日线和周线共用同一个并发组，防止两次运行同时轮换凭证。写回时 GitHub CLI 通过标准输入接收新凭证并加密上传。
+
+- 传统 API Key 模式每隔至少 7 天调用 SDK 续期一次。周期从仓库 Secret 的最后更新时间算起。续期成功后写回 `LONGBRIDGE_ACCESS_TOKEN`，当前运行也会使用新值。
+- OAuth 模式使用 SDK 在实际请求时自动刷新，随后把有变化的 SDK 缓存写回 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`。两种认证均配置时优先维护 OAuth。
+- 若凭证在任务排队期间已更新，这次运行会使用备用行情源。若 SDK 已无法续期，需重新授权并更新初始 Secret。缓存文件包含敏感令牌，不要提交到仓库、写入 Actions cache 或上传为 artifact。
 
 工作流使用 Ubuntu 24.04 + Python 3.12。本地建议 Python 3.12，也支持 Windows Python 3.14。2026-11-13 核实 PyPI 最新版本为 Akshare 1.20.39、Longbridge 5.4.0；依赖使用 `akshare>=1.20.39`、`longbridge>=5.4.0`，不设置版本上限。Baostock 固定为已验证的 `0.9.4`，避免旧版服务器端点导致连接失败。Akshare 要求 Python >=3.11；Longbridge 5.4.0 提供 Windows 和 Linux Python 3.12 安装包（Linux x86_64 要求 glibc >=2.28，Ubuntu 24.04 满足）。Actions 安装时升级依赖并打印三个数据源的实际版本，方便定位后续问题。
 

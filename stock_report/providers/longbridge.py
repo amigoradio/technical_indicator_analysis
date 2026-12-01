@@ -20,8 +20,30 @@ _QUOTE_INTERVAL_SECONDS = 0.15
 
 
 def configured() -> bool:
+    if value("LONGBRIDGE_SKIP_STALE_CREDENTIALS") == "true":
+        return False
     return any(value(key) for key in ("LONGBRIDGE_APP_KEY", "LONGBRIDGE_OAUTH_CLIENT_ID",
                                       "LONGBRIDGE_APP_SECRET", "LONGBRIDGE_ACCESS_TOKEN"))
+
+
+def oauth_client_id() -> str:
+    return value("LONGBRIDGE_OAUTH_CLIENT_ID") or (
+        value("LONGBRIDGE_APP_KEY") if not value("LONGBRIDGE_ACCESS_TOKEN") else ""
+    )
+
+
+def oauth_cache_path(client: str) -> Path:
+    if not client or client in (".", "..") or any(c in client for c in ("/", "\\", ":")):
+        raise ValueError("OAuth client id 格式无效")
+    return Path.home() / ".longbridge" / "openapi" / "tokens" / client
+
+
+def decode_oauth_cache(encoded: str) -> bytes:
+    payload = base64.b64decode("".join(encoded.split()), validate=True)
+    decoded = json.loads(payload)
+    if not isinstance(decoded, dict) or not decoded:
+        raise ValueError("OAuth token cache 必须为非空 JSON 对象")
+    return payload
 
 
 def reject_interactive_auth(_url: str) -> None:
@@ -43,21 +65,16 @@ def build_config():
     extra = {"enable_print_quote_packages": False}
     key, secret, token = (value(f"LONGBRIDGE_{name}")
                           for name in ("APP_KEY", "APP_SECRET", "ACCESS_TOKEN"))
-    client = value("LONGBRIDGE_OAUTH_CLIENT_ID") or (key if not token else "")
+    client = oauth_client_id()
     if client:
         try:
             from longbridge.openapi import OAuthBuilder
 
-            if client in (".", "..") or any(c in client for c in ("/", "\\", ":")):
-                raise ValueError("OAuth client id 格式无效")
-            cache = Path.home() / ".longbridge" / "openapi" / "tokens" / client
+            cache = oauth_cache_path(client)
             encoded = value("LONGBRIDGE_OAUTH_TOKEN_CACHE_B64")
             # Keep any SDK-refreshed token during this run instead of restoring stale tokens.
             if encoded and not cache.exists():
-                payload = base64.b64decode("".join(encoded.split()), validate=True)
-                decoded = json.loads(payload)
-                if not isinstance(decoded, dict) or not decoded:
-                    raise ValueError("OAuth token cache 必须为非空 JSON 对象")
+                payload = decode_oauth_cache(encoded)
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 cache.write_bytes(payload)
                 cache.chmod(0o600)
