@@ -1,4 +1,7 @@
-from datetime import date
+from datetime import date, datetime, timedelta
+from http.client import RemoteDisconnected
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -9,6 +12,7 @@ from requests.exceptions import ConnectionError
 from stock_report.calendar import _akshare_dates, _baostock_dates
 from stock_report.charge import count_snapshot, fetch_snapshot
 from stock_report.erp import BOND, DATE, ErpSource
+from stock_report import margin, pepb
 
 
 DAY = date(2026, 11, 30)
@@ -62,3 +66,63 @@ class BaseInfoSourceTests(unittest.TestCase):
                 self.assertEqual(counts["跌幅大于9.8%"], 1)
                 eastmoney.assert_called_once()
                 sina.assert_called_once()
+
+    def test_margin_stops_after_disconnect_and_saves_only_confirmed_rows(self):
+        days = [date(2026, 11, 26), date(2026, 11, 27), DAY]
+        now = datetime(2026, 11, 30, 17, tzinfo=margin.SHANGHAI)
+        with TemporaryDirectory() as folder, patch.object(margin, "resolve_target", return_value=DAY):
+            path = Path(folder) / "margin.csv"
+            store = margin.CsvStore(path, margin.DATE, margin.COLUMNS)
+            store._write(pd.DataFrame([
+                {margin.DATE: days[0], margin.BALANCE: 190},
+                {margin.DATE: days[1], margin.BALANCE: 240},
+            ]).reindex(columns=margin.COLUMNS))
+            source = Mock(spec=margin.MarginSource, api=object())
+            source.sessions.return_value = days
+            source.shanghai.return_value = dict.fromkeys(days, 100)
+            disconnect = ConnectionError(RemoteDisconnected("connection closed"))
+            source.shenzhen.side_effect = [110, disconnect]
+            with self.assertLogs(margin.logger, level="WARNING"):
+                margin.sync_margin(source, now, path=path, scheduled=True)
+            self.assertEqual(store.read()[margin.BALANCE].tolist(), [210, 240])
+            self.assertEqual([args.args[0] for args in source.shenzhen.call_args_list], days[:2])
+
+            saved = path.read_bytes()
+            for repair, error in ((False, disconnect), (False, ValueError("invalid schema")),
+                                  (True, disconnect)):
+                with self.subTest(repair=repair, error=type(error).__name__):
+                    source.shenzhen.side_effect = error
+                    if not repair and error is disconnect:
+                        with self.assertLogs(margin.logger, level="WARNING"):
+                            margin.sync_margin(source, now, path=path)
+                    else:
+                        with self.assertRaises(type(error)):
+                            margin.sync_margin(source, now, path=path, repair=repair)
+                    self.assertEqual(path.read_bytes(), saved)
+
+    def test_cni_uses_sina_to_date_official_valuation_after_disconnect(self):
+        code = "399303"
+        for close, matches in ((8311.422, True), (8311.50, False)):
+            with self.subTest(close=close):
+                latest = DAY - timedelta(days=3)
+                sina = Mock(return_value=pd.DataFrame({
+                    "date": [latest, DAY + timedelta(days=1), latest - timedelta(days=1)],
+                    "close": [close, 8311.422, 8311.422],
+                }))
+                source = pepb.IndexSource(SimpleNamespace(stock_zh_index_daily=sina), interval=0)
+                self.addCleanup(source.session.close)
+                source.json = Mock(side_effect=[
+                    {"data": {"rows": [{
+                        "indexcode": code, "closeingPoint": 8311.422, "peDynamic": 28.0521, "pb": 2.04,
+                    }]}},
+                    ConnectionError(RemoteDisconnected("connection closed")),
+                ])
+                with self.assertLogs(pepb.logger, level="WARNING"):
+                    frame = source.cni(code, DAY - timedelta(days=19), DAY)
+                sina.assert_called_once_with(symbol="sz399303")
+                if matches:
+                    self.assertEqual(frame.iloc[0][pepb.DAY], pd.Timestamp(latest))
+                    self.assertEqual(frame.iloc[0][pepb.PE], 28.0521)
+                    self.assertEqual(frame.iloc[0][pepb.PB], 2.04)
+                else:
+                    self.assertTrue(frame.empty)

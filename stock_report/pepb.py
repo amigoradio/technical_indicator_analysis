@@ -88,12 +88,19 @@ class IndexSource:
             return self.combine([])
         # CNIndex publishes PE/PB in its undated snapshot list. Associate it
         # with the latest official quote only when the closing values match.
-        payload = self.json(CNI_HISTORY_URL, indexCode=code, startDate=max(start, end - timedelta(days=19)).isoformat(),
-                            endDate=end.isoformat(), frequency="day")
-        data = payload["data"]
-        quotes = pd.DataFrame(data["data"], columns=data["item"])
-        quotes["timestamp"] = parse_dates(quotes["timestamp"])
-        quotes = quotes.dropna(subset=["timestamp"]).sort_values("timestamp")
+        start = max(start, end - timedelta(days=19))
+        try:
+            payload = self.json(CNI_HISTORY_URL, indexCode=code, startDate=start.isoformat(),
+                                endDate=end.isoformat(), frequency="day")
+            data = payload["data"]
+            quotes = self._recent_quotes(pd.DataFrame(data["data"], columns=data["item"]), start, end)
+        except (requests.RequestException, ConnectionError, TimeoutError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("%s 国证历史行情不可用，切换新浪核对估值日期：%s", code, exc)
+            quotes = self._cni_sina_quotes(code, start, end)
+        else:
+            if quotes.empty:
+                logger.info("%s 国证未返回窗口内的行情，切换新浪核对估值日期", code)
+                quotes = self._cni_sina_quotes(code, start, end)
         if quotes.empty:
             return self.combine([])
         latest = quotes.iloc[-1]
@@ -107,6 +114,18 @@ class IndexSource:
             return self.combine([])
         return pd.DataFrame([{DAY: latest["timestamp"], PE: snapshot.get("peDynamic"),
                               PB: snapshot.get("pb"), DIVIDEND: pd.NA}])
+
+    def _cni_sina_quotes(self, code: str, start: date, end: date) -> pd.DataFrame:
+        sleep(self.interval)
+        quotes = self.api.stock_zh_index_daily(symbol=f"sz{code}")
+        return self._recent_quotes(quotes.rename(columns={"date": "timestamp"}), start, end)
+
+    @staticmethod
+    def _recent_quotes(quotes: pd.DataFrame, start: date, end: date) -> pd.DataFrame:
+        if quotes.empty:
+            return quotes
+        quotes["timestamp"] = parse_dates(quotes["timestamp"])
+        return quotes.loc[quotes["timestamp"].between(pd.Timestamp(start), pd.Timestamp(end))].sort_values("timestamp")
 
     @staticmethod
     def combine(datasets: list[pd.DataFrame]) -> pd.DataFrame:

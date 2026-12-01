@@ -10,6 +10,7 @@ from time import sleep
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 
 from .csv_store import CsvStore, parse_dates
 from .calendar import resolve_target, trading_calendar
@@ -22,6 +23,7 @@ CHANGE = "融资净增量"
 PERCENTILES = {3: "融资余额3年百分比", 5: "融资余额5年百分比"}
 COLUMNS = (DATE, BALANCE, CHANGE, *PERCENTILES.values())
 MARGIN_CSV = Path(__file__).resolve().parents[1] / "csv_data" / "margin.csv"
+CONNECTION_ERRORS = (ConnectionError, TimeoutError, requests.ConnectionError, requests.Timeout)
 
 
 @dataclass(frozen=True)
@@ -190,7 +192,13 @@ def sync_margin(
     if not repair and existing.empty:
         raise ValueError("margin.csv 没有历史数据，请先在本地运行 python -m stock_report.margin repair")
     requested = expected if repair else expected[-3:]
-    sse = source.shanghai(start if repair else requested[0], target)
+    try:
+        sse = source.shanghai(start if repair else requested[0], target)
+    except CONNECTION_ERRORS as exc:
+        if repair:
+            raise
+        logger.warning("上交所融资接口连接失败，保留现有 CSV：%s", exc)
+        return
     pending = None
     if repair:
         missing = set(requested).difference(sse)
@@ -207,6 +215,11 @@ def sync_margin(
             continue
         try:
             szse = source.shenzhen(day)
+        except CONNECTION_ERRORS as exc:
+            if repair:
+                raise
+            logger.warning("%s 深交所融资接口连接失败，停止本轮深交所请求：%s", day, exc)
+            break
         except PublicationPending as exc:
             if not repair:
                 logger.info("%s，跳过该交易日", exc)
@@ -225,7 +238,7 @@ def sync_margin(
         confirmed = [row[DATE] for row in rows]
         result = store.sync(pd.DataFrame(rows), start=start, end=target,
                             expected_dates=confirmed, derive=lambda frame: _derive(frame, sessions),
-                            replace=repair, existing=existing, preserve_newer=scheduled)
+                            replace=repair, existing=existing, preserve_newer=not repair)
         logger.info("%s 已核对 %d 个交易日，保留 %d 行，最新日期 %s",
                     path, len(rows), len(result), result[DATE].iloc[-1].date())
     elif not repair:
