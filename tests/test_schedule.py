@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import pandas as pd
 
@@ -59,6 +60,29 @@ class ScheduleTests(unittest.TestCase):
                 resolve_schedule()
             self.assertEqual(env_file.read_text(encoding="utf-8"),
                              "SCHEDULED_FOR=2026-11-27T09:15:00+00:00\n")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 5)
+
+    @patch("stock_report.schedule.urlopen")
+    def test_workflow_falls_back_to_runner_time_when_github_api_unavailable(self, urlopen):
+        started_at = datetime.fromisoformat("2026-11-28T03:24:42+08:00")
+        errors = (TimeoutError(), HTTPError("https://api.github.com", 403, "Forbidden", None, None))
+        for error in errors:
+            with self.subTest(error=type(error).__name__), TemporaryDirectory() as directory:
+                env_file = Path(directory) / "env"
+                urlopen.side_effect = error
+                with patch.dict(os.environ, {
+                    "GITHUB_API_URL": "https://api.github.com",
+                    "GITHUB_REPOSITORY": "example/project",
+                    "GITHUB_RUN_ID": "123",
+                    "GITHUB_SCHEDULE": "15 9 * * 1-5",
+                    "GH_TOKEN": "test-token",
+                    "GITHUB_ENV": str(env_file),
+                }), patch("stock_report.schedule.datetime", wraps=datetime) as clock, patch("builtins.print") as log:
+                    clock.now.return_value = started_at
+                    resolve_schedule()
+                self.assertIn("::warning::", log.call_args_list[0].args[0])
+                self.assertEqual(env_file.read_text(encoding="utf-8"),
+                                 "SCHEDULED_FOR=2026-11-27T09:15:00+00:00\n")
 
     @patch("stock_report.calendar.trading_calendar")
     @patch.dict(os.environ, {"SCHEDULED_FOR": "2026-11-27T09:15:00Z"})

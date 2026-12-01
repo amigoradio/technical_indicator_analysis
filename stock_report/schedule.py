@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -28,7 +30,7 @@ def planned_time(cron: str, created_at: datetime) -> datetime:
     return slot
 
 
-def main() -> None:
+def _run_created_at() -> datetime:
     api = os.environ["GITHUB_API_URL"]
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id = os.environ["GITHUB_RUN_ID"]
@@ -36,14 +38,29 @@ def main() -> None:
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
     })
-    with urlopen(request, timeout=20) as response:
+    with urlopen(request, timeout=5) as response:
         created_at = datetime.fromisoformat(json.load(response)["created_at"])
+    if created_at.utcoffset() is None:
+        raise ValueError("GitHub 运行创建时间缺少时区")
+    return created_at
+
+
+def main() -> None:
     cron = os.environ["GITHUB_SCHEDULE"]
-    planned = planned_time(cron, created_at)
     shanghai = ZoneInfo("Asia/Shanghai")
+    started_at = datetime.now(shanghai)
+    try:
+        reference = _run_created_at()
+        source = "GitHub 运行创建时间"
+    except (OSError, HTTPException, KeyError, TypeError, ValueError) as exc:
+        error = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+        print(f"::warning::无法读取 GitHub 运行创建时间（{error}），按步骤启动时间和 cron 推算")
+        reference = started_at
+        source = "步骤启动时间（估算）"
+    planned = planned_time(cron, reference)
     print(f"cron={cron!r} | 计划触发={planned.astimezone(shanghai).isoformat()} | "
-          f"GitHub 创建运行={created_at.astimezone(shanghai).isoformat()} | "
-          f"执行时间={datetime.now(shanghai).isoformat()}")
+          f"推算依据={source} {reference.astimezone(shanghai).isoformat()} | "
+          f"执行时间={started_at.isoformat()}")
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         output.write(f"SCHEDULED_FOR={planned.isoformat()}\n")
 

@@ -34,6 +34,8 @@ jobs:
           cache: pip
       - name: Resolve scheduled time
         if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_SCHEDULE: ${{ github.event.schedule }}
