@@ -2,8 +2,8 @@ name: Daily Base Info
 
 on:
   schedule:
-    - cron: '15 22 * * 0-4'  # UTC 周日至周四 22:15 = 北京时间周一至周五 06:15
-    - cron: '15 8 * * 1-5'  # 周一至周五，UTC 08:15 = 北京时间 16:15
+    - cron: '16 22 * * 0-4'  # UTC 周日至周四 22:15 = 北京时间周一至周五 06:15
+    - cron: '16 8 * * 1-5'  # 周一至周五，UTC 08:15 = 北京时间 16:15
   workflow_dispatch:
   workflow_call:
     inputs:
