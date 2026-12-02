@@ -1,0 +1,48 @@
+name: Stock List Email
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  email:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Email stock list
+        shell: bash
+        env:
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECEIVERS: ${{ secrets.EMAIL_RECEIVERS }}
+          EMAIL_SENDER_NAME: ${{ secrets.EMAIL_SENDER_NAME }}
+          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+          EMAIL_SMTP_SECURITY: ${{ secrets.EMAIL_SMTP_SECURITY }}
+        run: |
+          python - <<'PY'
+          from html import escape
+          from os import environ
+
+          from stock_report.config import Settings
+          from stock_report.email import send
+
+          stock_list = environ.get("STOCK_LIST", "")
+          if not stock_list.strip():
+              raise SystemExit("请配置 STOCK_LIST Secret")
+
+          send(Settings.from_env(), "自选股票列表", stock_list, f"<pre>{escape(stock_list)}</pre>")
+          PY
