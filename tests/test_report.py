@@ -428,23 +428,23 @@ class ReportTests(unittest.TestCase):
     @patch("stock_report.__main__.send")
     @patch("stock_report.__main__.DataService")
     @patch("stock_report.__main__.datetime")
-    def test_scheduled_weekly_report_uses_last_session_of_planned_week(self, clock, service, mail, calendar):
+    def test_scheduled_weekly_report_uses_latest_session_on_execution_date(self, clock, service, mail, calendar):
         os.environ["REPORT_FREQUENCY"] = "weekly"
         service.return_value.fetch.side_effect = lambda stock, target: FetchResult(stock, [], error="无数据")
-        monday, thursday, friday = date(2026, 11, 23), date(2026, 11, 26), date(2026, 11, 27)
+        thursday, friday, monday = date(2026, 11, 26), date(2026, 11, 27), date(2026, 11, 30)
         for run_day, friday_open, expected in (
             (friday, 1, friday),
             (friday, 0, thursday),
             (date(2026, 11, 28), 1, friday),
-            (date(2026, 11, 30), 1, friday),
+            (monday, 1, monday),
         ):
             with self.subTest(run_day=run_day, friday_open=friday_open):
                 clock.now.return_value = datetime.combine(run_day, datetime.min.time(), ZoneInfo("Asia/Shanghai"))
                 calendar.return_value = pd.DataFrame({
-                    "calendar_date": [thursday, friday], "is_trading_day": [1, friday_open],
+                    "calendar_date": [thursday, friday, monday], "is_trading_day": [1, friday_open, 1],
                 })
                 self.assertEqual(main(["--scheduled"]), 0)
-                calendar.assert_called_with(monday, friday, akshare_api=None)
+                calendar.assert_called_with(run_day - timedelta(days=31), run_day, akshare_api=None)
                 self.assertEqual(service.return_value.fetch.call_args.args[1], expected)
                 mail.assert_called_once()
                 mail.reset_mock()

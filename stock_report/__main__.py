@@ -34,10 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         weekly = value("REPORT_FREQUENCY", "daily").lower() == "weekly"
         target = resolve_target(now, scheduled=args.scheduled, weekly=weekly)
         if target is None:
-            if args.scheduled and weekly:
-                logger.info("计划运行对应的一周没有交易日，跳过周报")
-            else:
-                logger.info("无可用目标交易日，跳过报告")
+            logger.info("无可用目标交易日，跳过报告")
             return 0
         logger.info("步骤 1/4：读取并验证 Secret 配置")
         settings = Settings.from_env()
