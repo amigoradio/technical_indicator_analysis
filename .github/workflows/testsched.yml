@@ -1,0 +1,12 @@
+name: Test Schedule Ping
+on:
+  schedule:
+    - cron: '36 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print time
+        run: date -u
