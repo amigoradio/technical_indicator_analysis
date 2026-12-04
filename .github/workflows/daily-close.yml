@@ -1,8 +1,8 @@
 name: Daily Analysis
 
 on:
-  schedule:
-    - cron: '16 9 * * 1-5'  # 周一至周五，UTC 09:15 = 北京时间 17:15
+  # schedule:
+  #  - cron: '16 9 * * 1-5'  # 周一至周五，UTC 09:15 = 北京时间 17:15
 
   # 手动触发：Actions → Daily closing report → Run workflow。
   workflow_dispatch:
