@@ -1,9 +1,9 @@
 name: Weekly Analysis
 
 on:
-  schedule:
+  #schedule:
     # Friday 20:00 Asia/Shanghai = Friday 12:00 UTC.
-    - cron: '36 12 * * 5'
+    #- cron: '36 12 * * 5'
   workflow_dispatch:
     inputs:
       force_run:
