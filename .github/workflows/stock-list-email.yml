@@ -1,8 +1,8 @@
 name: Stock List Email
 
 on:
-  schedule:
-    - cron: '13 * * * *'
+  # schedule:
+  #  - cron: '13 * * * *'
   workflow_dispatch:
 
 permissions:
