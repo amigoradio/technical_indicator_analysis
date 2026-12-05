@@ -44,6 +44,9 @@ class NineTurnTests(unittest.TestCase):
                 ]
                 result = FetchResult(stock, bars, "Fake")
                 _, body, html = render([result], bars[-1].date, frequency=frequency)
-                for label in ("达成上涨九转", "达成下跌九转"):
-                    self.assertEqual(label in body.splitlines(), label == expected)
-                    self.assertEqual(f"<p>{label}</p>" in html, label == expected)
+                label = expected or "不操作"
+                self.assertIn(f"策略三（K线形态）结论：{label}", body.splitlines())
+                self.assertIn(f"<p><strong>策略三（K线形态）结论：</strong>{label}</p>", html)
+                for signal in ("达成上涨九转", "达成下跌九转"):
+                    self.assertEqual(signal in body, signal == expected)
+                    self.assertEqual(signal in html, signal == expected)

@@ -108,13 +108,13 @@ class ReversalTests(unittest.TestCase):
         from stock_report.report import render
 
         for frequency, spacing, unit in (("daily", 1, "日K"), ("weekly", 7, "周K")):
-            for direction, stage, label in ((1, "底部", "早晨之星[跳空]"), (-1, "顶部", "黄昏之星[跳空]")):
+            for direction, label in ((1, "早晨之星[跳空]"), (-1, "黄昏之星[跳空]")):
                 with self.subTest(frequency=frequency, direction=direction):
                     bars = candles(BASE + STAR, direction=direction, spacing=spacing)
                     result = FetchResult(Stock.parse("600519"), bars, "Fake")
                     _, text, html = render([result], bars[-1].date, range_days=10, frequency=frequency)
                     for body in (text, html):
-                        self.assertIn("策略三（阶段反转", body)
-                        self.assertIn(f"阶段{stage}", body)
+                        self.assertIn("策略三（K线形态）结论：", body)
+                        self.assertNotIn(f"{bars[-1].date} 阶段", body)
                         self.assertEqual(body.count(label), 2)
                         self.assertIn(f"10根{unit}股价位置百分比", body)
