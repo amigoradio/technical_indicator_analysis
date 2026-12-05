@@ -122,7 +122,8 @@ def get_name(stock: Stock) -> str:
     return ""
 
 
-def fetch(stock: Stock, start: date | None, end: date, *, frequency: str = "daily") -> list[DailyBar]:
+def fetch(stock: Stock, start: date | None, end: date, *, frequency: str = "daily",
+          history_limit: int = HISTORY_BAR_LIMIT) -> list[DailyBar]:
     from longbridge.openapi import AdjustType, Period
     from zoneinfo import ZoneInfo
 
@@ -130,7 +131,7 @@ def fetch(stock: Stock, start: date | None, end: date, *, frequency: str = "dail
         candles = quote_request(
             "history_candlesticks_by_offset",
             symbol=stock.longbridge_symbol, period=Period.Week, adjust_type=AdjustType.NoAdjust,
-            forward=False, count=HISTORY_BAR_LIMIT, time=datetime.combine(end, time(23, 59, 59)),
+            forward=False, count=history_limit, time=datetime.combine(end, time(23, 59, 59)),
         )
     else:
         candles = quote_request("history_candlesticks_by_date",

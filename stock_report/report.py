@@ -5,7 +5,7 @@ import base64
 from io import BytesIO
 from html import escape
 
-from .analysis import analyze
+from .analysis import Analysis, analyze
 from .charge import ChargeInfo
 from .data import FetchResult
 from .erp import ErpInfo
@@ -156,18 +156,34 @@ def _volume_text(value: bool | None) -> str:
     return "是" if value else "否" if value is not None else "数据不足"
 
 
-def _price_position_text(percentile: float | None) -> str:
-    if percentile is None:
-        return "数据不足"
-    if percentile <= 15:
-        return "底部"
+def _price_position_text(percentile: float | None, position: str) -> str:
+    if percentile is None or position != "区间中部":
+        return position
     if percentile <= 30:
         return "中下部"
     if percentile < 70:
         return "中部"
-    if percentile < 85:
-        return "中上部"
-    return "顶部"
+    return "中上部"
+
+
+def _strategy_three_text(analysis: Analysis) -> tuple[str, list[str]]:
+    strategy = analysis.strategy_three
+    summaries, details = [], []
+    for signal in strategy.signals:
+        stage, direction = ("阶段底部", "看涨") if signal.direction > 0 else ("阶段顶部", "看跌")
+        label = signal.name + ("[跳空]" if signal.body_gap else "")
+        summaries.append(label + ("（共振）" if signal.crossed_levels else ""))
+        detail = f"{signal.formed_on} {stage} {signal.stage_percentile:.1f}% · {label}"
+        if signal.crossed_levels:
+            verb = "突破" if signal.direction > 0 else "跌破"
+            detail += f" · {analysis.latest.date} {direction}多重共振（{verb}{'、'.join(signal.crossed_levels)}）"
+        details.append(detail)
+    if strategy.nine_turn:
+        summaries.append(strategy.nine_turn)
+        details.append(strategy.nine_turn)
+    if not details:
+        details.append("周期位置数据不足" if analysis.range_percentile is None else "无信号")
+    return "、".join(dict.fromkeys(summaries)) if summaries else details[0], details
 
 
 def _colored_action(value: str) -> str:
@@ -269,18 +285,20 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                 analysis_error = f"技术分析失败：{type(exc).__name__}"
         action = "不操作"
         second_action = "不操作"
+        third_summary, third_details = "—", []
         divergence = "无"
         change_text = "—"
         if analysis is not None:
             action = "做多" if analysis.long_score else "做空" if analysis.short_score else "不操作"
             second_action = analysis.strategy_two.action
+            third_summary, third_details = _strategy_three_text(analysis)
             if analysis.change_pct is not None:
                 change = round(analysis.change_pct, 2)
                 change_text = f"{change:+.2f}%" if change else "0.00%"
             if analysis.macd_divergences or analysis.rsi_divergences:
                 divergence = "背离"
-        groups[result.stock.market].append((result, name, analysis, analysis_error, action))
-        summary_rows.append((result.stock.code, name, change_text, divergence, action, second_action))
+        groups[result.stock.market].append((result, name, analysis, analysis_error, action, third_details))
+        summary_rows.append((result.stock.code, name, change_text, divergence, action, second_action, third_summary))
     text = [subject]
     html = [f"<h2>{escape(subject)}</h2>"]
     if frequency == "weekly":
@@ -365,16 +383,17 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
             text.append("市场涨跌数量：无法获取数据")
             html.append("<p>市场涨跌数量：无法获取数据</p>")
     text.append("总结")
-    text.append("代码 | 名称 | 涨跌情况 | 背离情况 | 策略一（MACD） | 策略二（SAR与均线）")
+    third_heading = "策略三（阶段反转与九转）" if frequency == "daily" else "策略三（阶段反转）"
+    text.append(f"代码 | 名称 | 涨跌情况 | 背离情况 | 策略一（MACD） | 策略二（SAR与均线） | {third_heading}")
     text.extend(" | ".join(row) for row in summary_rows)
     html.append("<h3>总结</h3>"
             "<table border='1' cellpadding='6' cellspacing='0'><thead><tr>"
             "<th>代码</th><th>名称</th><th>涨跌情况</th><th>背离情况</th><th>策略一（MACD）</th>"
-            "<th>策略二（SAR与均线）</th></tr></thead><tbody>")
+            f"<th>策略二（SAR与均线）</th><th>{third_heading}</th></tr></thead><tbody>")
     html.extend(
         f"<tr><td>{escape(code)}</td><td>{escape(name)}</td><td>{change_text}</td><td>{divergence}</td>"
-        f"<td>{_colored_action(action)}</td><td>{_colored_action(second_action)}</td></tr>"
-        for code, name, change_text, divergence, action, second_action in summary_rows
+        f"<td>{_colored_action(action)}</td><td>{_colored_action(second_action)}</td><td>{escape(third)}</td></tr>"
+        for code, name, change_text, divergence, action, second_action, third in summary_rows
     )
     html.append("</tbody></table><h3>一、A股股票 / ETF 分析</h3>")
     for market in ("CN", "HK"):
@@ -385,7 +404,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
             text.append("无")
             html.append("<p>无配置标的</p>")
             continue
-        for result, name, analysis, analysis_error, action in groups[market]:
+        for result, name, analysis, analysis_error, action, third_details in groups[market]:
             display = f"{result.stock.code}（{name}）"
             text.append(f"\n[{display}]\n类型: {result.stock.asset_type}\n数据来源: {result.source or '无'}")
             html.append(
@@ -443,7 +462,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                 sar_text = f"SAR：{analysis.sar.direction}"
                 if analysis.sar.recent_reversal != "无":
                     sar_text += f"（{analysis.sar.recent_reversal}）"
-                position_text = _price_position_text(analysis.range_percentile)
+                position_text = _price_position_text(analysis.range_percentile, analysis.range_position)
                 fund_text = (_fund_flow_text(fund_flows.get(result.stock.code))
                              if frequency == "daily" and fund_flows else "")
                 strategy_two_summary = f"策略二（SAR与均线）结论: {analysis.strategy_two.action}"
@@ -462,8 +481,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                 text.extend([
                     f"收盘: {number(analysis.latest.close)}，涨跌: {number(analysis.change_pct)}%",
                     f"MACD: {macd_text}",
-                    *([analysis.nine_turn] if analysis.nine_turn else []),
-                    f"{analysis.range_days}日股价位置百分比: {number(analysis.range_percentile)}%（{position_text}）",
+                    f"{analysis.range_days}根{period_name}股价位置百分比: {number(analysis.range_percentile)}%（{position_text}）",
                     f"今日量能高于前120日均量: {_volume_text(analysis.volume_above_ma120)}；连续3日放量: {_volume_text(analysis.volume_above_ma120_three_days)}",
                     *([f"资金情况：{fund_text}"] if fund_text else []),
                     f"策略一（MACD）结论: {action}",
@@ -471,13 +489,13 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                     f"均线排列: {analysis.alignment.direction}；K线位置: {analysis.alignment.candle_position}",
                     *rsi_details,
                     strategy_two_summary,
+                    third_heading,
+                    *third_details,
                 ])
                 html.append("".join([
                     f"<p>收盘：{number(analysis.latest.close)}；涨跌：{number(analysis.change_pct)}%</p>",
                     f"<p>MACD：{escape(macd_text)}</p>",
-                    (f"<p><span style='color:#1565c0'>{escape(analysis.nine_turn)}</span></p>"
-                     if analysis.nine_turn else ""),
-                    f"<p>{analysis.range_days}日股价位置百分比：{number(analysis.range_percentile)}%（{position_text}）</p>",
+                    f"<p>{analysis.range_days}根{period_name}股价位置百分比：{number(analysis.range_percentile)}%（{position_text}）</p>",
                     f"<p>今日量能高于前120日均量：{_volume_text(analysis.volume_above_ma120)}；连续3日放量：{_volume_text(analysis.volume_above_ma120_three_days)}</p>",
                     _fund_flow_html(fund_text),
                     strategy_one_html,
@@ -485,6 +503,8 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                     f"<p>均线排列：{analysis.alignment.direction}；K线位置：{analysis.alignment.candle_position}</p>",
                     *(f"<p>{_colored_indicator_text(detail)}</p>" for detail in rsi_details),
                     strategy_two_html,
+                    f"<p><strong>{third_heading}</strong></p>",
+                    *(f"<p>{escape(detail)}</p>" for detail in third_details),
                     "</section>",
                 ]))
             except Exception as exc:

@@ -13,6 +13,7 @@ import time
 from .config import Settings
 from .models import HISTORY_BAR_LIMIT, DailyBar, Stock, validate_bars
 from .providers.longbridge import configured
+from .reversals import CONFIRMATION_BARS
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +57,17 @@ def provider_chain(stock: Stock) -> list[Provider]:
             and (p.name != "Baostock" or stock.exchange != "BJ")]
 
 
-def _worker(connection, provider: Provider, stock: Stock, start: date | None, end: date, frequency: str) -> None:
+def _worker(connection, provider: Provider, stock: Stock, start: date | None, end: date,
+            frequency: str, history_limit: int) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
     try:
         module = import_module(provider.module)
-        bars = (module.fetch(stock, start, end, frequency=frequency)
-                if frequency == "weekly" else module.fetch(stock, start, end))
+        if frequency == "weekly" and provider.name == "Longbridge":
+            bars = module.fetch(stock, start, end, frequency=frequency, history_limit=history_limit)
+        elif frequency == "weekly":
+            bars = module.fetch(stock, start, end, frequency=frequency)
+        else:
+            bars = module.fetch(stock, start, end)
         connection.send((True, bars))
         # Bars are delivered before optional metadata: a slow name endpoint
         # must never invalidate a successful price request.
@@ -104,8 +110,8 @@ def worker_pipe(worker, *args):
 
 
 def request(provider: Provider, stock: Stock, start: date | None, end: date,
-            timeout: float, *, frequency: str = "daily") -> list[DailyBar]:
-    with worker_pipe(_worker, provider, stock, start, end, frequency) as reader:
+            timeout: float, *, frequency: str = "daily", history_limit: int = HISTORY_BAR_LIMIT) -> list[DailyBar]:
+    with worker_pipe(_worker, provider, stock, start, end, frequency, history_limit) as reader:
         if not reader.poll(timeout):
             raise TimeoutError(f"数据请求超过 {timeout:g} 秒")
         try:
@@ -144,6 +150,7 @@ class DataService:
         try:
             providers = provider_chain(stock)
             weekly = self.settings.frequency == "weekly"
+            history_limit = max(HISTORY_BAR_LIMIT, self.settings.range_days + CONFIRMATION_BARS + 4)
         except Exception as exc:
             logger.exception("%s 数据源路由失败", stock.code)
             return FetchResult(stock, [], error=f"数据源路由失败：{type(exc).__name__}")
@@ -157,10 +164,11 @@ class DataService:
             provider_errors = []
             if weekly and provider.name == "Longbridge":
                 start = None
-                request_scope = f"截至 {target} 的最近 {HISTORY_BAR_LIMIT} 根周 K"
+                request_scope = f"截至 {target} 的最近 {history_limit} 根周 K"
             else:
                 # Date-based weekly APIs need extra weeks to cover holiday gaps.
-                lookback = timedelta(weeks=HISTORY_BAR_LIMIT + 8) if weekly else timedelta(days=200)
+                lookback = (timedelta(weeks=history_limit + 8) if weekly else
+                            timedelta(days=200 if history_limit == HISTORY_BAR_LIMIT else history_limit * 2))
                 start = target - lookback
                 request_scope = f"{start} 至 {target}"
             for attempt in range(1, self.settings.attempts + 1):
@@ -172,8 +180,8 @@ class DataService:
                 began = time.monotonic()
                 try:
                     raw_bars = request(provider, stock, start, target, self.settings.request_timeout,
-                                       frequency=self.settings.frequency)
-                    bars = validate_bars(raw_bars, target, allow_previous=True)[-HISTORY_BAR_LIMIT:]
+                                       frequency=self.settings.frequency, history_limit=history_limit)
+                    bars = validate_bars(raw_bars, target, allow_previous=True)[-history_limit:]
                     logger.info("%s / %s 成功，%d 根%s K，耗时 %.1f 秒", stock.code,
                                 provider.name, len(bars), "周" if weekly else "日",
                                 time.monotonic() - began)
