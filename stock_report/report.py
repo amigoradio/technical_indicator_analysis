@@ -169,6 +169,7 @@ def _price_position_text(percentile: float | None, position: str) -> str:
 def _strategy_three_text(analysis: Analysis) -> str:
     strategy = analysis.strategy_three
     summaries = [signal.name + ("[跳空]" if signal.body_gap else "") for signal in strategy.signals]
+    summaries.extend(strategy.gaps)
     if strategy.nine_turn:
         summaries.append(strategy.nine_turn)
     return "、".join(dict.fromkeys(summaries)) or "不操作"

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
+from .gaps import gap_signals
 from .indicators import nine_turn_streak
 from .models import DailyBar
 
@@ -27,6 +28,7 @@ class ReversalSignal:
 class ReversalResult:
     signals: tuple[ReversalSignal, ...] = ()
     nine_turn: str | None = None
+    gaps: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -214,4 +216,4 @@ def strategy_three(bars: list[DailyBar], range_days: int,
                     body_gap = name in ("早晨之星", "黄昏之星") and _star_body_gap(setup, direction)
                     signals.append(ReversalSignal(name, direction, bars[formed].date, extremum, levels,
                                                   body_gap=body_gap))
-    return ReversalResult(tuple(signals), nine_turn)
+    return ReversalResult(tuple(signals), nine_turn, gap_signals(bars, range_days, price_position))
