@@ -7,12 +7,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import pandas as pd
-from requests.exceptions import ConnectionError, JSONDecodeError
+from requests.exceptions import ConnectionError, JSONDecodeError, ReadTimeout
 
 from stock_report.calendar import _akshare_dates, _baostock_dates
 from stock_report.charge import count_snapshot, fetch_snapshot
 from stock_report.erp import BOND, DATE, ErpSource
-from stock_report import margin, pepb
+from stock_report import charge, margin, pepb
 
 
 DAY = date(2026, 11, 30)
@@ -66,6 +66,52 @@ class BaseInfoSourceTests(unittest.TestCase):
                 self.assertEqual(counts["跌幅大于9.8%"], 1)
                 eastmoney.assert_called_once()
                 sina.assert_called_once()
+
+    def test_charge_uses_tencent_after_sina_read_timeout(self):
+        eastmoney = Mock(side_effect=ConnectionError)
+        sina = Mock(side_effect=ReadTimeout)
+        tencent = Mock(return_value=pd.DataFrame({
+            "code": ["sh600001", "sz000002", "sz300003", "sz300003", "sh688004"],
+            "name": ["普通股票", "停牌股票", "普通股票", "普通股票", "ST股票"],
+            "zdf": ["6.1", "0", "-9.9", "-9.9", "10"],
+            "volume": ["100", "0", "200", "200", "100"],
+        }))
+        api = SimpleNamespace(stock_zh_a_spot_em=eastmoney, stock_zh_a_spot_sina=sina, stock_zh_a_spot_tx=tencent)
+        self.assertEqual(tuple(count_snapshot(fetch_snapshot(api)).values()), (1, 0, 1, 1, 2))
+        for source in (eastmoney, sina, tencent):
+            source.assert_called_once()
+
+    def test_charge_snapshot_timeout_cancels_wait_before_trying_next_source(self):
+        with patch.object(charge, "worker_pipe") as pipe:
+            reader = pipe.return_value.__enter__.return_value
+            reader.poll.return_value = False
+            with self.assertRaises(TimeoutError):
+                charge._request_snapshot(("stock_zh_a_spot_sina",))
+            reader.poll.assert_called_once_with(charge.SNAPSHOT_TIMEOUT)
+            reader.recv.assert_not_called()
+            pipe.return_value.__exit__.assert_called_once()
+
+    def test_charge_does_not_write_when_all_snapshots_fail(self):
+        now = datetime(2026, 11, 30, 17, tzinfo=charge.SHANGHAI)
+        with (patch.object(charge, "datetime") as clock,
+              patch.object(charge, "resolve_target", return_value=DAY),
+              patch.object(charge, "_request_snapshot", side_effect=TimeoutError) as request,
+              patch.object(charge, "sync_charge") as sync,
+              patch("sys.argv", ["charge", "update"]), self.assertLogs(charge.logger, level="WARNING")):
+            clock.now.return_value = now
+            self.assertEqual(charge.main(), 1)
+            self.assertEqual(request.call_count, 3)
+            sync.assert_not_called()
+
+    def test_charge_does_not_assign_a_live_snapshot_to_an_older_session(self):
+        now = datetime(2026, 12, 1, 10, tzinfo=charge.SHANGHAI)
+        with (patch.object(charge, "datetime") as clock,
+              patch.object(charge, "resolve_target", return_value=DAY),
+              patch.object(charge, "fetch_snapshot") as fetch,
+              patch("sys.argv", ["charge", "update"])):
+            clock.now.return_value = now
+            self.assertEqual(charge.main(), 0)
+            fetch.assert_not_called()
 
     def test_margin_stops_after_disconnect_and_saves_only_confirmed_rows(self):
         days = [date(2026, 11, 26), date(2026, 11, 27), DAY]

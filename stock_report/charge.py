@@ -2,7 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time
 import logging
 from math import isfinite
 from pathlib import Path
@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from .calendar import resolve_target, trading_calendar
-from .csv_store import CsvStore, parse_dates
+from .calendar import resolve_target
+from .csv_store import CsvStore
+from .data import worker_pipe
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -19,6 +20,12 @@ DATE = "交易日期"
 COLUMNS = (DATE, "涨幅大于5%", "涨幅大于9.8%", "跌幅大于5%", "跌幅大于9.8%", "统计股票总数")
 CHARGE_CSV = Path(__file__).resolve().parents[1] / "csv_data" / "charge.csv"
 PREFIXES = ("60", "00", "300", "688")
+SNAPSHOT_TIMEOUT = 90
+SNAPSHOT_SOURCES = (
+    ("东方财富", ("stock_zh_a_spot_em",)),
+    ("新浪", ("stock_zh_a_spot_sina", "stock_zh_a_spot")),
+    ("腾讯", ("stock_zh_a_spot_tx",)),
+)
 
 
 @dataclass(frozen=True)
@@ -77,28 +84,73 @@ def sync_charge(frame: pd.DataFrame, day: date, *, path: Path = CHARGE_CSV) -> N
                derive=lambda data: data, existing=existing)
 
 
-def fetch_snapshot(api) -> pd.DataFrame:
-    try:
-        frame = api.stock_zh_a_spot_em()
-        if count_snapshot(frame)["统计股票总数"] > 0:
-            return frame
-    except Exception as exc:
-        logger.warning("东方财富 A 股快照不可用（%s），切换新浪", type(exc).__name__)
-    else:
-        logger.warning("东方财富 A 股快照没有可统计的股票，切换新浪")
+def _fetch_source(api, names: tuple[str, ...]) -> pd.DataFrame:
+    for name in names:
+        fetch = getattr(api, name, None)
+        if callable(fetch):
+            return fetch()
+    raise AttributeError("当前 AkShare 版本没有对应的快照接口")
 
-    fetch = getattr(api, "stock_zh_a_spot_sina", None)
-    if fetch is None:
-        fetch = api.stock_zh_a_spot
-    frame = fetch()
+
+def _snapshot_worker(connection, names: tuple[str, ...]) -> None:
+    try:
+        import akshare as ak
+
+        connection.send((True, _fetch_source(ak, names)))
+    except Exception as exc:
+        connection.send((False, type(exc).__name__))
+    finally:
+        connection.close()
+
+
+def _request_snapshot(names: tuple[str, ...]) -> pd.DataFrame:
+    with worker_pipe(_snapshot_worker, names) as reader:
+        if not reader.poll(SNAPSHOT_TIMEOUT):
+            raise TimeoutError(f"快照获取超过 {SNAPSHOT_TIMEOUT} 秒")
+        try:
+            ok, payload = reader.recv()
+        except EOFError:
+            raise RuntimeError("行情进程提前退出") from None
+    if not ok:
+        raise RuntimeError(f"接口返回 {payload}")
+    return payload
+
+
+def _normalize_snapshot(frame: pd.DataFrame, source: str) -> pd.DataFrame:
     if frame is None or frame.empty:
-        raise ValueError("新浪 A 股快照为空")
-    frame = frame.copy()
+        raise ValueError("快照为空")
+    if source == "腾讯":
+        frame = frame.rename(columns={"code": "代码", "name": "名称", "zdf": "涨跌幅", "volume": "成交量"})
+    else:
+        frame = frame.copy()
+    if not {"代码", "名称", "涨跌幅"}.issubset(frame.columns):
+        raise ValueError("快照缺少代码、名称或涨跌幅字段")
+    if source == "腾讯" and "成交量" not in frame:
+        raise ValueError("腾讯快照缺少成交量字段")
     frame["代码"] = frame["代码"].astype(str).str.strip().str.replace(r"^(?:sh|sz|bj)", "", regex=True, case=False)
-    # Sina can represent suspended stocks as zero change instead of a missing quote.
-    if "成交量" in frame:
+    frame = frame.drop_duplicates(subset="代码").copy()
+    if source != "东方财富" and "成交量" in frame:
         frame.loc[~pd.to_numeric(frame["成交量"], errors="coerce").gt(0), "涨跌幅"] = None
     return frame
+
+
+def fetch_snapshot(api=None) -> pd.DataFrame:
+    failures = []
+    for source, names in SNAPSHOT_SOURCES:
+        try:
+            frame = _fetch_source(api, names) if api is not None else _request_snapshot(names)
+            frame = _normalize_snapshot(frame, source)
+            if count_snapshot(frame)["统计股票总数"] == 0:
+                raise ValueError("没有可统计的股票")
+        except (RuntimeError, TimeoutError, ValueError) as exc:
+            failures.append(f"{source}（{exc}）")
+        except Exception as exc:
+            failures.append(f"{source}（{type(exc).__name__}）")
+        else:
+            logger.info("使用%s A 股快照", source)
+            return frame
+        logger.warning("A 股快照不可用：%s", failures[-1])
+    raise RuntimeError("全部 A 股快照来源失败：" + "、".join(failures))
 
 
 def main() -> int:
@@ -107,14 +159,16 @@ def main() -> int:
     parser.add_argument("--scheduled", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    import akshare as ak
     now = datetime.now(SHANGHAI)
     target = resolve_target(now, scheduled=args.scheduled)
     if target is None:
         logger.info("%s 非交易日或尚未收盘，跳过涨跌幅统计", now.date())
         return 0
+    if target != now.date() or now.time() <= time(16):
+        logger.warning("涨跌幅统计只在交易日北京时间 16:00 后采集当日快照，跳过 %s", target)
+        return 0
     try:
-        frame = fetch_snapshot(ak)
+        frame = fetch_snapshot()
         sync_charge(frame, target)
         logger.info("%s 已写入涨跌幅统计", target)
     except Exception:

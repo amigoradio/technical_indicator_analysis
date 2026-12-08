@@ -130,12 +130,12 @@ def fetch(stock: Stock, start: date | None, end: date, *, frequency: str = "dail
     if frequency == "weekly":
         candles = quote_request(
             "history_candlesticks_by_offset",
-            symbol=stock.longbridge_symbol, period=Period.Week, adjust_type=AdjustType.NoAdjust,
+            symbol=stock.longbridge_symbol, period=Period.Week, adjust_type=AdjustType.ForwardAdjust,
             forward=False, count=history_limit, time=datetime.combine(end, time(23, 59, 59)),
         )
     else:
         candles = quote_request("history_candlesticks_by_date",
-                                stock.longbridge_symbol, Period.Day, AdjustType.NoAdjust, start, end)
+                                stock.longbridge_symbol, Period.Day, AdjustType.ForwardAdjust, start, end)
     bars = []
     for candle in candles or []:
         timestamp = candle.timestamp

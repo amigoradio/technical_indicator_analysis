@@ -1,4 +1,4 @@
-"""Provider-independent daily bar contract. Prices are unadjusted; volume is shares."""
+"""Provider-independent K-line contract with forward-adjusted prices and volume in shares."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -53,8 +53,8 @@ class Stock:
 
     @property
     def adjustment(self) -> str:
-        """Daily bars are always unadjusted; ETFs must never use dividend adjustment."""
-        return "none"
+        """Price adjustment requested for report K-lines."""
+        return "qfq"
 
     @property
     def longbridge_symbol(self) -> str:

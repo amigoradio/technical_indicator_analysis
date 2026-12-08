@@ -94,16 +94,16 @@ class ReportTests(unittest.TestCase):
                               ("HK700", "00700.HK")):
             self.assertEqual(Stock.parse(code).longbridge_symbol, symbol)
 
-    def test_etf_marker_disables_stock_fundamentals_and_adjustment(self):
+    def test_etf_marker_disables_stock_fundamentals_and_uses_forward_adjustment(self):
         for code in ("511090", "159870", "562950"):
             instrument = Stock.parse(code)
             self.assertEqual(instrument.asset_type, "ETF")
             self.assertFalse(instrument.supports_fundamentals)
-            self.assertEqual(instrument.adjustment, "none")
+            self.assertEqual(instrument.adjustment, "qfq")
         stock = Stock.parse("600519")
         self.assertEqual(stock.asset_type, "STOCK")
         self.assertTrue(stock.supports_fundamentals)
-        self.assertEqual(stock.adjustment, "none")
+        self.assertEqual(stock.adjustment, "qfq")
 
     def test_provider_routing(self):
         self.assertEqual([p.name for p in provider_chain(Stock.parse("600519"))], ["Akshare", "Baostock"])
@@ -214,6 +214,7 @@ class ReportTests(unittest.TestCase):
                     endpoint.return_value = frame
                     akshare.fetch(Stock.parse(code), TARGET, TARGET, frequency="weekly")
                     self.assertEqual(endpoint.call_args.kwargs["period"], "weekly")
+                    self.assertEqual(endpoint.call_args.kwargs["adjust"], "qfq")
             sdk.fund_etf_hist_em.side_effect = RuntimeError("weekly endpoint unavailable")
             with self.assertRaises(RuntimeError):
                 akshare.fetch(Stock.parse("511090"), TARGET, TARGET, frequency="weekly")
@@ -224,10 +225,15 @@ class ReportTests(unittest.TestCase):
             longbridge.fetch(Stock.parse("hk700"), None, TARGET, frequency="weekly")
         ctx = sdk.QuoteContext.return_value
         ctx.history_candlesticks_by_offset.assert_called_once_with(
-            symbol="00700.HK", period=sdk.Period.Week, adjust_type=sdk.AdjustType.NoAdjust,
+            symbol="00700.HK", period=sdk.Period.Week, adjust_type=sdk.AdjustType.ForwardAdjust,
             forward=False, count=121, time=datetime(2026, 11, 9, 23, 59, 59),
         )
         ctx.history_candlesticks_by_date.assert_not_called()
+        with patch.dict("sys.modules", {"longbridge.openapi": sdk}), patch.object(longbridge, "quote_request") as request:
+            request.return_value = []
+            longbridge.fetch(Stock.parse("600519"), TARGET, TARGET)
+        request.assert_called_once_with("history_candlesticks_by_date", "600519.SH", sdk.Period.Day,
+                                        sdk.AdjustType.ForwardAdjust, TARGET, TARGET)
 
         sdk = MagicMock()
         sdk.login.return_value.error_code = "0"
@@ -239,6 +245,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(baostock.fetch(Stock.parse("600519"), TARGET, TARGET, frequency="weekly"), [bar()])
         call = sdk.query_history_k_data_plus.call_args
         self.assertEqual(call.kwargs["frequency"], "w")
+        self.assertEqual(call.kwargs["adjustflag"], "2")
         self.assertNotIn("tradestatus", call.args[1])
 
     def test_akshare_hk_daily_uses_sina_when_eastmoney_fails(self):
@@ -257,7 +264,7 @@ class ReportTests(unittest.TestCase):
                 with patch.dict("sys.modules", {"akshare": sdk}):
                     bars = akshare.fetch(Stock.parse("hk09988"), TARGET, TARGET)
                 eastmoney.assert_called_once()
-                sina.assert_called_once_with(symbol="09988", adjust="")
+                sina.assert_called_once_with(symbol="09988", adjust="qfq")
                 self.assertEqual([(bar.date, bar.volume) for bar in bars], [(TARGET, 100)])
 
     def test_akshare_unit_normalization(self):
@@ -271,7 +278,7 @@ class ReportTests(unittest.TestCase):
         with patch.dict("sys.modules", {"akshare": sdk}):
             self.assertEqual(akshare.fetch(Stock.parse("600519"), TARGET, TARGET)[0].volume, 10000)
             self.assertEqual(akshare.fetch(Stock.parse("hk700"), TARGET, TARGET)[0].volume, 100)
-        self.assertEqual(sdk.stock_zh_a_hist.call_args.kwargs["adjust"], "")
+        self.assertEqual(sdk.stock_zh_a_hist.call_args.kwargs["adjust"], "qfq")
 
     def test_akshare_etf_uses_etf_history_endpoint(self):
         sdk = MagicMock()
@@ -283,21 +290,17 @@ class ReportTests(unittest.TestCase):
         with patch.dict("sys.modules", {"akshare": sdk}):
             bars = akshare.fetch(Stock.parse("511090"), TARGET, TARGET)
         sdk.fund_etf_hist_em.assert_called_once()
+        self.assertEqual(sdk.fund_etf_hist_em.call_args.kwargs["adjust"], "qfq")
         sdk.stock_zh_a_hist.assert_not_called()
         self.assertEqual(bars[0].volume, 10000)
         self.assertEqual(bars[0].instrument_name, "国债ETF")
 
-    def test_akshare_etf_uses_sina_when_eastmoney_is_rate_limited(self):
+    def test_akshare_etf_never_uses_unadjusted_sina_fallback(self):
         sdk = MagicMock()
         sdk.fund_etf_hist_em.side_effect = RuntimeError("Push2RateLimitError")
-        frame = MagicMock(empty=False)
-        frame.to_dict.return_value = [{"date": str(TARGET), "open": 10, "high": 12,
-                                       "low": 9, "close": 11, "volume": 100, "amount": 1100}]
-        sdk.fund_etf_hist_sina.return_value = frame
-        with patch.dict("sys.modules", {"akshare": sdk}):
-            bars = akshare.fetch(Stock.parse("511090"), TARGET, TARGET)
-        sdk.fund_etf_hist_sina.assert_called_once_with(symbol="sh511090")
-        self.assertEqual(bars[0].close, 11)
+        with patch.dict("sys.modules", {"akshare": sdk}), self.assertRaisesRegex(RuntimeError, "Push2RateLimitError"):
+            akshare.fetch(Stock.parse("511090"), TARGET, TARGET)
+        sdk.fund_etf_hist_sina.assert_not_called()
 
     def test_baostock_filters_suspension_and_logs_out(self):
         sdk = MagicMock()
@@ -310,7 +313,7 @@ class ReportTests(unittest.TestCase):
         with patch.dict("sys.modules", {"baostock": sdk}):
             self.assertEqual(baostock.fetch(Stock.parse("600519"), TARGET, TARGET), [bar()])
         sdk.logout.assert_called_once()
-        self.assertEqual(sdk.query_history_k_data_plus.call_args.kwargs["adjustflag"], "3")
+        self.assertEqual(sdk.query_history_k_data_plus.call_args.kwargs["adjustflag"], "2")
 
     def test_longbridge_empty_urls_and_legacy_credentials(self):
         sdk = MagicMock()

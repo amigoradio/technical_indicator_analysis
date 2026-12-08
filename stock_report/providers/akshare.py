@@ -28,7 +28,7 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
     import akshare as ak
 
     kwargs = dict(period=frequency, start_date=start.strftime("%Y%m%d"),
-                  end_date=end.strftime("%Y%m%d"), adjust="")
+                  end_date=end.strftime("%Y%m%d"), adjust=stock.adjustment)
     if stock.market == "HK":
         symbol = stock.code[2:]
         try:
@@ -41,35 +41,14 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
             logger.warning("港股 %s 东方财富历史行情不可用（%s），尝试新浪",
                            stock.code, type(exc).__name__)
         sina = getattr(ak, "stock_hk_hist_sina", None) or ak.stock_hk_daily
-        frame = sina(symbol=symbol, adjust="")
+        frame = sina(symbol=symbol, adjust=stock.adjustment)
         bars = [bar for bar in _to_bars(frame, stock) if start <= bar.date <= end]
         return validate_bars(bars, end, allow_previous=True)
     elif stock.is_etf:
         # fund_etf_hist_em is required for ETFs; stock_zh_a_hist is the
         # ordinary-share endpoint and returns empty data for some ETFs.
-        kwargs["symbol"] = stock.code
-        try:
-            frame = ak.fund_etf_hist_em(**kwargs)
-            bars = _to_bars(frame, stock)
-            # An empty or stale response must also trigger the alternate API.
-            return validate_bars(bars, end, allow_previous=frequency == "weekly")
-        except Exception as primary_error:
-            if frequency == "weekly":
-                # Sina ETF history only supplies daily bars.
-                raise
-            logger.warning("ETF %s 东方财富接口不可用（%s），尝试备用接口", stock.code, type(primary_error).__name__)
-            # Eastmoney Push2 is frequently rate-limited from GitHub-hosted
-            # runners. Try Akshare's Sina ETF endpoint before declaring the
-            # provider unavailable; both are still the same provider layer.
-            fallback = getattr(ak, "fund_etf_hist_sina", None)
-            if fallback is None:
-                raise RuntimeError("ETF Eastmoney接口失败且Akshare无Sina备用接口") from primary_error
-            try:
-                # Sina expects the exchange-prefixed symbol (sh510050/sz159915).
-                frame = fallback(symbol=f"{stock.exchange.lower()}{stock.code}")
-            except Exception as fallback_error:
-                raise RuntimeError("ETF Akshare接口被限流或不可用（Eastmoney/Sina均失败）") from fallback_error
-        return _to_bars(frame, stock)
+        frame = ak.fund_etf_hist_em(symbol=stock.code, **kwargs)
+        return validate_bars(_to_bars(frame, stock), end, allow_previous=frequency == "weekly")
     else:
         api = ak.stock_zh_a_hist
         kwargs["symbol"] = stock.code

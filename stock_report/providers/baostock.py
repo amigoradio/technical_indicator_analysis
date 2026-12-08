@@ -25,7 +25,8 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
     if stock.market != "CN" or stock.exchange == "BJ":
         raise ValueError("Baostock 不支持港股或北交所")
     symbol = f"{stock.exchange.lower()}.{stock.code}"
-    logging.getLogger(__name__).info("Baostock query_history_k_data_plus code=%s adjustflag=3", symbol)
+    adjust_flag = "2"  # BaoStock's forward adjustment flag.
+    logging.getLogger(__name__).info("Baostock query_history_k_data_plus code=%s adjustflag=%s", symbol, adjust_flag)
     login = bs.login()
     if login.error_code != "0":
         raise RuntimeError("Baostock 登录失败")
@@ -36,7 +37,7 @@ def fetch(stock: Stock, start: date, end: date, *, frequency: str = "daily") -> 
             symbol,
             fields if weekly else fields + ",tradestatus",
             start_date=start.isoformat(), end_date=end.isoformat(),
-            frequency="w" if weekly else "d", adjustflag="3")
+            frequency="w" if weekly else "d", adjustflag=adjust_flag)
         bars = []
         while result.error_code == "0" and result.next():
             row = result.get_row_data()

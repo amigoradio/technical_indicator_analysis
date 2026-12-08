@@ -69,10 +69,9 @@ Longbridge 统一使用 SDK 默认接入点，无需配置区域或 URL。已移
 
 - A 股：Longbridge（配置后）→ Akshare → Baostock。
 - 港股：Longbridge（配置后）→ Akshare；失败显示“未能获得数据”，不调用 Baostock。
-- A 股 ETF（`51xxxx`、`52xxxx`、`56xxxx`、`58xxxx`、`15xxxx`、`16xxxx`、`18xxxx`）在 Akshare 使用 `fund_etf_hist_em` 专用接口；普通 A 股使用 `stock_zh_a_hist`。Baostock 仅作为普通沪深 A 股的兜底，不用于 ETF 或港股。
-- GitHub Runner 的公共出口 IP 可能触发 Akshare Eastmoney `Push2RateLimitError`。ETF 遇到该错误时会尝试 Akshare 的新浪 ETF 历史接口（上海使用 `sh` 前缀、深圳使用 `sz` 前缀）；两者均失败才记录 ETF 数据源错误。ETF 不会再调用 Baostock。
-- 统一模型会将这些代码标记为 `asset_type=ETF`，并设置 `supports_fundamentals=false`、`adjustment=none`。后续增加财务、估值或分红复权功能时，必须先检查该标记：ETF 跳过 PE、EPS、净利润、分红和股票复权逻辑，只使用 ETF 的行情与技术指标。
-- 所有数据源使用不复权日线，以展示实际成交收盘价。MA5/10/20 和相邻交易记录涨跌幅也使用不复权价格，除权除息时可能跳变，与行情软件的复权指标可能不同。
+- A 股 ETF（`51xxxx`、`52xxxx`、`56xxxx`、`58xxxx`、`15xxxx`、`16xxxx`、`18xxxx`）在 Akshare 使用 `fund_etf_hist_em` 专用接口，普通 A 股使用 `stock_zh_a_hist`。沪深股票和 ETF 的前复权备用源为 BaoStock，港股日线可使用 AkShare 的新浪前复权接口。
+- 统一模型将 ETF 标记为 `asset_type=ETF`、`supports_fundamentals=false`。ETF 使用前复权行情计算技术指标，基础财务字段按产品类型处理。
+- 日报和周报使用前复权 OHLC 计算涨跌幅、均线、MACD、SAR、K 线形态和其他技术指标。成交量和成交额沿用行情源返回的数据。
 - 标准模型统一 `date/open/high/low/close/volume/amount`。成交量单位为股：Akshare A 股历史接口的手转换为股，港股历史接口直接使用股；Longbridge、Baostock 使用股。成交额为当地货币（A 股人民币、港股港元）。
 - 必须含北京时间当天日 K，且价格、成交量、成交额和高低价关系有效，才接受该源结果。空数据、缺当天记录、重复日期或无效价格均触发重试及回退。不同源的历史数据不会混合拼接。
 - 不把上一交易日收盘价伪装为当日数据。节假日、停牌、接口延迟或不可用均可能缺少当天 K 线；报告会展示缺失状态。只有存在有效历史记录时才能给出最近日期，无法仅凭缺失记录准确区分休市与数据源故障。
@@ -150,7 +149,7 @@ stock_report/
   __main__.py        任务编排与退出码
 ```
 
-新增源：增加适配器模块，实现 `fetch(stock, start, end) -> list[DailyBar]`，统一不复权价格、日期、成交量单位，再在 `data.py` 的 `PROVIDERS` 按优先级注册模块路径和市场。无需修改分析或邮件逻辑。新增凭证时同步更新工作流 env、`.env.example` 与本文档。
+新增行情源时，实现 `fetch(stock, start, end) -> list[DailyBar]` 以统一前复权价格、日期和成交量单位，并在 `data.py` 的 `PROVIDERS` 按优先级注册模块路径和市场。新增凭证时同步更新工作流 env、`.env.example` 与本文档。
 
 新增指标：在 `analysis.py` 编写基于统一 K 线模型的纯计算，再在 `report.py` 展示结果。MACD / RSI / SAR / 布林线 / 背离等以及周线分析尚未实现。
 
