@@ -188,6 +188,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(result.bars), HISTORY_BAR_LIMIT)
         self.assertEqual(result.bars[-1].date, TARGET)
 
+    @patch("stock_report.data.time.sleep")
+    @patch("stock_report.data.request")
+    def test_long_price_range_requests_and_retains_confirmation_history(self, fetch, _sleep):
+        os.environ["PRICE_RANGE_DAYS"] = "360"
+        for frequency, spacing in (("daily", 1), ("weekly", 7)):
+            with self.subTest(frequency=frequency):
+                os.environ["REPORT_FREQUENCY"] = frequency
+                fetch.return_value = [bar(TARGET - timedelta(days=i * spacing)) for i in range(400)]
+                result = DataService(Settings.from_env()).fetch(Stock.parse("600519"), TARGET)
+                self.assertEqual(len(result.bars), 367)
+                self.assertEqual(fetch.call_args.kwargs["history_limit"], 367)
+                self.assertLess(fetch.call_args.args[2], result.bars[0].date)
+
     def test_native_weekly_provider_arguments(self):
         sdk = MagicMock()
         del sdk.stock_hk_hist_em

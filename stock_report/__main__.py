@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Analysis frequency: %s", settings.frequency)
         logger.info("运行时间：%s；目标交易日：%s", now.isoformat(), target)
         unit = "周 K" if settings.frequency == "weekly" else "日 K"
-        logger.info("步骤 2/4：抓取最新及最近 120 根历史%s，共 %d 只股票", unit, len(settings.stocks))
+        logger.info("步骤 2/4：抓取用于技术分析的%s，共 %d 只股票", unit, len(settings.stocks))
         runtime_errors: list[str] = []
         try:
             service = DataService(settings)

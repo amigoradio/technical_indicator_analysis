@@ -1,11 +1,12 @@
-"""Provider-independent indicators and the first trading strategy."""
+"""Provider-independent analysis for the closing reports."""
 
 from dataclasses import dataclass
 from .models import DailyBar
 from .indicators import (
-    AlignmentResult, SarResult, TrendResult, moving_average_alignment, nine_turn_streak,
+    AlignmentResult, SarResult, TrendResult, moving_average_alignment,
     price_divergence_signals, price_divergences, sar_indicator, trend_indicators,
 )
+from .reversals import ReversalResult, strategy_three
 from .strategies import DirectionSignal, strategy_two
 
 
@@ -55,7 +56,7 @@ class Analysis:
     trend: TrendResult
     macd_divergences: tuple[str, ...] = ()
     rsi_divergences: tuple[str, ...] = ()
-    nine_turn: str | None = None
+    strategy_three: ReversalResult = ReversalResult()
 
 
 def moving_average(values: list[float], period: int) -> float | None:
@@ -188,13 +189,6 @@ def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "dai
     sar = sar_indicator(ordered)
     alignment = moving_average_alignment(ordered)
     trend = trend_indicators(ordered)
-    nine_turn = None
-    if frequency == "daily":
-        streak = nine_turn_streak(closes)
-        if streak >= 9:
-            nine_turn = "达成上涨九转"
-        elif streak <= -9:
-            nine_turn = "达成下跌九转"
     return Analysis(latest, (latest.close / previous - 1) * 100 if previous else None, averages,
                     macd.macd, macd.signal, macd.histogram,
                     f"{macd.zone}{macd.crossover}" if macd.crossover != "无" else macd.zone, macd.crossover, macd.zone,
@@ -203,4 +197,5 @@ def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "dai
                     sar, alignment, strategy_two(sar, alignment, trend, latest.close,
                                                   above_today), trend,
                     macd_price_divergences(ordered, macd),
-                    price_divergences(ordered, trend.rsi_history), nine_turn=nine_turn)
+                    price_divergences(ordered, trend.rsi_history),
+                    strategy_three(ordered, range_days, price_position, frequency=frequency))
