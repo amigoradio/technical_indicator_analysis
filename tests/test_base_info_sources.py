@@ -113,7 +113,7 @@ class BaseInfoSourceTests(unittest.TestCase):
             self.assertEqual(charge.main(), 0)
             fetch.assert_not_called()
 
-    def test_margin_stops_after_disconnect_and_saves_only_confirmed_rows(self):
+    def test_margin_continues_after_disconnect_and_saves_only_confirmed_rows(self):
         days = [date(2026, 11, 26), date(2026, 11, 27), DAY]
         now = datetime(2026, 11, 30, 17, tzinfo=margin.SHANGHAI)
         with TemporaryDirectory() as folder, patch.object(margin, "resolve_target", return_value=DAY):
@@ -127,18 +127,18 @@ class BaseInfoSourceTests(unittest.TestCase):
             source.sessions.return_value = days
             source.shanghai.return_value = dict.fromkeys(days, 100)
             disconnect = ConnectionError(RemoteDisconnected("connection closed"))
-            source.shenzhen.side_effect = [110, disconnect]
+            source.shenzhen.side_effect = [110, disconnect, 130]
             with self.assertLogs(margin.logger, level="WARNING"):
                 margin.sync_margin(source, now, path=path, scheduled=True)
-            self.assertEqual(store.read()[margin.BALANCE].tolist(), [210, 240])
-            self.assertEqual([args.args[0] for args in source.shenzhen.call_args_list], days[:2])
+            self.assertEqual(store.read()[margin.BALANCE].tolist(), [210, 240, 230])
+            self.assertEqual([args.args[0] for args in source.shenzhen.call_args_list], days)
 
             saved = path.read_bytes()
             for repair, error in ((False, disconnect), (False, ValueError("invalid schema")),
                                   (True, disconnect)):
                 with self.subTest(repair=repair, error=type(error).__name__):
                     source.shenzhen.side_effect = error
-                    if not repair and error is disconnect:
+                    if not repair:
                         with self.assertLogs(margin.logger, level="WARNING"):
                             margin.sync_margin(source, now, path=path)
                     else:
@@ -202,3 +202,23 @@ class BaseInfoSourceTests(unittest.TestCase):
                     self.assertEqual(frame.iloc[0][pepb.PB], 2.04)
                 else:
                     self.assertTrue(frame.empty)
+
+    def test_pepb_saves_completed_batch_before_later_index_is_interrupted(self):
+        indexes = pd.DataFrame({pepb.CODE: ["000001", "000002", "000003"],
+                                pepb.NAME: ["甲", "乙", "丙"], "市场": ["1", "1", "1"]})
+        sample = pd.DataFrame({pepb.DAY: [DAY], pepb.PE: [10], pepb.PB: [1], pepb.DIVIDEND: [2]})
+        source = Mock()
+        source.csindex.side_effect = [ReadTimeout(), sample, KeyboardInterrupt()]
+        with (TemporaryDirectory() as folder,
+              patch.object(pepb, "resolve_target", return_value=DAY),
+              patch.object(pepb, "_read", return_value=indexes),
+              patch.object(pepb, "IndexSource", return_value=source),
+              patch.object(pepb, "CHECKPOINT_SIZE", 1),
+              patch.dict("sys.modules", {"akshare": SimpleNamespace()})):
+            output = Path(folder) / "pepb.csv"
+            with patch("sys.argv", ["pepb", "update", "--output", str(output)]):
+                with self.assertRaises(KeyboardInterrupt):
+                    pepb.main()
+            saved = pd.read_csv(output, dtype={pepb.CODE: str})
+            self.assertEqual(saved[pepb.CODE].tolist(), ["000002"])
+            source.session.close.assert_called_once()

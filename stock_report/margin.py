@@ -25,8 +25,7 @@ PERCENTILES = {3: "融资余额3年百分比", 5: "融资余额5年百分比"}
 COLUMNS = (DATE, BALANCE, CHANGE, *PERCENTILES.values())
 MARGIN_CSV = Path(__file__).resolve().parents[1] / "csv_data" / "margin.csv"
 UNAVAILABLE_RESPONSE_ERRORS = (
-    ConnectionError, TimeoutError, requests.ConnectionError, requests.Timeout,
-    JSONDecodeError, requests.exceptions.JSONDecodeError,
+    ConnectionError, TimeoutError, requests.RequestException, JSONDecodeError,
 )
 
 
@@ -219,11 +218,11 @@ def sync_margin(
             continue
         try:
             szse = source.shenzhen(day)
-        except UNAVAILABLE_RESPONSE_ERRORS as exc:
+        except (*UNAVAILABLE_RESPONSE_ERRORS, KeyError, ValueError) as exc:
             if repair:
                 raise
-            logger.warning("%s 深交所融资接口响应不可用，停止本轮深交所请求：%s", day, exc)
-            break
+            logger.warning("%s 深交所融资接口响应不可用，继续核对其余交易日：%s", day, exc)
+            continue
         except PublicationPending as exc:
             if not repair:
                 logger.info("%s，跳过该交易日", exc)

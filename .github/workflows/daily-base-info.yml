@@ -45,6 +45,7 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Update CSV
         id: update
+        continue-on-error: true
         shell: bash
         run: |
           modules=(stock_report.erp stock_report.margin stock_report.charge stock_report.pepb)
@@ -56,10 +57,22 @@ jobs:
             args+=(--scheduled)
           fi
           failed=0
+          printf '### Daily Base Info\n\n' >> "$GITHUB_STEP_SUMMARY"
           for module in "${modules[@]}"; do
-            if ! python -m "$module" "${args[@]}"; then
-              failed=1
+            case "$module" in
+              stock_report.erp) limit=5m ;;
+              stock_report.margin) limit=8m ;;
+              stock_report.charge) limit=6m ;;
+              stock_report.pepb) limit=60m ;;
+              *) limit=15m ;;
+            esac
+            if timeout --kill-after=10s "$limit" python -m "$module" "${args[@]}"; then
+              printf -- '- `%s` 执行完成，数据状态见日志。\n' "$module" >> "$GITHUB_STEP_SUMMARY"
+              continue
             fi
+            failed=1
+            printf '::warning title=基础数据采集未完成::%s 执行失败或达到 %s 时限，继续执行其他模块。\n' "$module" "$limit"
+            printf -- '- `%s` 执行失败或达到 %s 时限。\n' "$module" "$limit" >> "$GITHUB_STEP_SUMMARY"
           done
           exit "$failed"
       - name: Commit and push CSV
@@ -89,3 +102,9 @@ jobs:
           git fetch origin "$GITHUB_REF"
           git rebase FETCH_HEAD
           git push origin "HEAD:$GITHUB_REF"
+      - name: Report collection failures
+        if: ${{ !cancelled() && steps.update.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo '::error title=部分基础数据采集未完成::各模块的执行状态见任务摘要。'
+          exit 1

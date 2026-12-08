@@ -27,6 +27,7 @@ KEY = [CODE, DAY]
 COLUMNS = [DAY, CODE, NAME, *METRICS, *PERCENTILES.values()]
 CNI_LIST_URL = "https://www.cnindex.com.cn/index/indexList"
 CNI_HISTORY_URL = "https://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
+CHECKPOINT_SIZE = 5
 logger = logging.getLogger(__name__)
 
 
@@ -233,6 +234,9 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     import akshare as ak
 
+    set_timeout = getattr(ak, "set_timeout", None)
+    if callable(set_timeout):
+        set_timeout((10, 20))
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
     today = now.date()
     end = resolve_target(now, scheduled=args.scheduled, akshare_api=ak) if args.command == "update" else today
@@ -246,6 +250,7 @@ def main() -> int:
     existing = _read(args.output, COLUMNS) if args.output.exists() else pd.DataFrame(columns=COLUMNS)
     source = IndexSource(ak, args.interval)
     incoming = []
+    saved = False
     incomplete = 0
     try:
         for code, name, market in indexes.itertuples(index=False, name=None):
@@ -272,15 +277,22 @@ def main() -> int:
             except Exception as exc:
                 incomplete += 1
                 logger.warning("%s %s 获取失败：%s", code, name, exc)
+            if args.command == "update" and len(incoming) >= CHECKPOINT_SIZE:
+                existing = merge(existing, incoming, retention_start, today)
+                _save(args.output, existing)
+                logger.info("已保存一批指数估值，共 %s 行", len(existing))
+                incoming.clear()
+                saved = True
     finally:
         source.session.close()
     if incoming:
         frame = merge(existing, incoming, retention_start, today)
         _save(args.output, frame)
         logger.info("已保存 %s 行至 %s", len(frame), args.output)
+        saved = True
     if incomplete:
         logger.warning("%s 个指数有指标缺失或获取失败", incomplete)
-    return 0 if incoming else 1
+    return 0 if saved else 1
 
 
 if __name__ == "__main__":

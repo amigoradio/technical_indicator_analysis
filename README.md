@@ -38,6 +38,8 @@ python -m stock_report.margin repair
 
 其他业务可调用 `stock_report.margin.read_margin()` 离线读取 [margin.csv](csv_data/margin.csv)。新增数据集可以复用 `stock_report.csv_store.CsvStore` 的读写、按日期校验与去重逻辑，也可调用 `.github/workflows/daily-base-info.yml`，传入其 Python 更新模块和 CSV 相对路径。
 
+Daily Base Info 为 ERP、融资余额、涨跌幅统计和指数估值分别设定 5、8、6、60 分钟时限。单个模块超时或失败后，工作流继续执行余下模块，并尝试提交已更新的 CSV。模块失败记录在任务摘要，采集失败在提交步骤之后反映到任务状态。融资余额会继续检查余下交易日，指数估值每完成 5 个有数据的指数就保存一批。
+
 基础数据任务同时维护 ERP。中证全指（000985）的 PE-TTM 取自中证官网行情接口的 `peg` 字段。日常更新查询最近 30 个自然日，官网不可用或没有有效数据时才调用 `stock_zh_index_value_csindex`。本地运行 `python -m stock_report.erp repair` 可重建最近十年历史，校验通过后整体替换 CSV。脚本在各数据接口调用前默认等待 3 秒。股债利差按 `(100 / 中证全指 PETTM) - 10年国债收益率` 计算，CSV 输出保留两位小数。[erp.csv](csv_data/erp.csv)
 
 基础数据任务还会将 A 股涨跌幅统计写入 [charge.csv](csv_data/charge.csv)。统计范围为代码 `60`、`00`、`300`、`688` 开头的股票，排除停牌以及名称包含 `etf`、`st`、`reit`、`lof` 的标的。`python -m stock_report.charge update --scheduled` 在交易日北京时间 16:00 后获取当天快照，按东方财富、新浪、腾讯顺序尝试，每个数据源最多等待 90 秒。全部来源失败时保留已有数据，并将本次更新标为失败。CSV 保留最近一年。
