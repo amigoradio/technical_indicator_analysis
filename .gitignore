@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 .cache/daily-fund-flow.json
 logs/
+backtest_output/

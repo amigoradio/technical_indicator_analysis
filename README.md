@@ -21,6 +21,10 @@
 
 完整配置、Longbridge OAuth、日志、休市处理、测试和扩展方法见 [运行与开发说明](docs/daily-close.md)。生产定时任务不会先执行离线单元测试，以避免测试失败阻断状态邮件发送。
 
+## 本地回测
+
+填写 `backtest.example.toml` 的副本，然后在项目根目录运行 `python -m stock_report.backtest backtest.toml`。回测逐日调用收盘日报的分析函数，并生成 `dayDetail.csv` 和 `summary.csv`。配置字段、模拟成交和过拟合检查口径见 [本地回测说明](docs/backtest.md)。
+
 ## 沪深融资余额
 
 GitHub Actions 周一至周五北京时间 17:00 触发，按 A 股交易日历跳过周末和节假日。每次查询截至目标日期的最近 3 个交易日，将沪深两市数据齐全的日期写入 CSV，对尚未发布的日期直接跳过。历史数据通过本地脚本补录，CSV 保留最近五年。CSV 变更提交到触发任务的分支，GitHub 的定时触发使用仓库默认分支。

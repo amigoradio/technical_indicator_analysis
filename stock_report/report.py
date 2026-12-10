@@ -278,7 +278,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
         divergence = "无"
         change_text = "—"
         if analysis is not None:
-            action = "做多" if analysis.long_score else "做空" if analysis.short_score else "不操作"
+            action = analysis.strategy_one_action
             second_action = analysis.strategy_two.action
             third_summary = _strategy_three_text(analysis)
             if analysis.change_pct is not None:
