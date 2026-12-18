@@ -1,15 +1,15 @@
 import csv
 from dataclasses import replace
 from datetime import date, timedelta
+import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from stock_report import backtest
+from backtest import replay as backtest
 from stock_report.analysis import analyze
 from stock_report.data import PROVIDERS
 from stock_report.models import DailyBar, Stock
@@ -31,12 +31,27 @@ def config(end=10):
 
 class BacktestTests(unittest.TestCase):
     def test_strategy_one_strength_controls_trade_amount(self):
-        for strength, ratio in ((1, .5), (2, .6), (3, .7), (4, .8), (5, 1.0)):
-            analysis = SimpleNamespace(strategy_one_action="做多", long_score=strength, short_score=0)
-            self.assertEqual(backtest.strategy_one_amount_ratio(analysis, "1", 1), ratio)
-        analysis = SimpleNamespace(strategy_one_action="做空", long_score=0, short_score=4)
-        self.assertEqual(backtest.strategy_one_amount_ratio(analysis, "1", -1), .8)
-        self.assertEqual(backtest.strategy_one_amount_ratio(analysis, "2", -1), 1.0)
+        daily = analyze([bar(0)])
+        for strength, ratio in ((0, .5), (1, .55), (5, .75), (9, .95), (10, 1.0)):
+            long = replace(daily, long_score=strength, long_reasons=("多头条件",))
+            short = replace(daily, short_score=strength, short_reasons=("空头条件",))
+            self.assertEqual(backtest.strategy_one_amount_ratio(long, "1", 1), ratio)
+            self.assertEqual(backtest.strategy_one_amount_ratio(short, "1", -1), ratio)
+        self.assertEqual(backtest.strategy_one_amount_ratio(daily, "12", 1), 1.0)
+        self.assertEqual(backtest.strategy_one_amount_ratio(short, "2", -1), 1.0)
+
+    def test_replay_preserves_zero_strength_strategy_one_signal(self):
+        daily = analyze([bar(61)])
+        for direction, field, reason in ((1, "long_reasons", "多头条件"), (-1, "short_reasons", "空头条件")):
+            with self.subTest(direction=direction):
+                signal = replace(daily, **{field: (reason,)})
+                self.assertEqual(backtest.signal_labels(signal, "1"), [(f"策略一·{reason}", direction)])
+        long = replace(daily, long_reasons=("多头条件",))
+        with patch.object(backtest, "analyze", side_effect=[long, daily]):
+            _, events, _, _ = backtest.replay(replace(config(62), strategies="1"), [bar(61), bar(62)])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].filled_on, bar(62).date)
+        self.assertEqual(events[0].notional, 50)
 
     def test_strategy_one_strength_is_used_by_portfolio(self):
         selected = replace(config(), initial_capital=1000, trade_amount=100, strategies="1")
@@ -53,9 +68,19 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(analyze_call.call_count, 11)
         for index, call in enumerate(analyze_call.call_args_list):
             window = call.args[0]
-            self.assertEqual(len(window), 121)
+            self.assertEqual(len(window), 123)
             self.assertEqual(window[-1].date, DAY + timedelta(days=index))
-            self.assertEqual(call.kwargs, {"frequency": "daily"})
+            self.assertEqual(call.kwargs, {"frequency": "daily", "strategy_one_confirmation_bars": 3})
+
+    def test_confirmation_setting_expands_history_and_is_passed_to_analysis(self):
+        with patch.dict(os.environ, {"STRATEGY_ONE_CONFIRMATION_BARS": "150"}):
+            selected = backtest.Config.read(Path(__file__).with_name("backtest.example.toml"))
+        selected = replace(selected, start=DAY, end=DAY)
+        bars = [bar(index) for index in range(-180, 1)]
+        with patch.object(backtest, "analyze", wraps=analyze) as analyze_call:
+            backtest.replay(selected, bars)
+        self.assertEqual(analyze_call.call_args.args[0], bars[-170:])
+        self.assertEqual(analyze_call.call_args.kwargs["strategy_one_confirmation_bars"], 150)
 
     def test_replay_preserves_zero_volume_history_but_skips_suspended_session(self):
         bars = [bar(-201), bar(-200), bar(0), replace(bar(1), volume=0), bar(2)]
@@ -140,7 +165,7 @@ class BacktestTests(unittest.TestCase):
                 for index in range(-5, 12):
                     b = bar(index, 100 + index, 100 + index)
                     writer.writerow([b.date, b.open, b.high, b.low, b.close, b.volume])
-            command = [sys.executable, "-B", "-m", "stock_report.backtest", str(root / "config.toml")]
+            command = [sys.executable, "-B", "-m", "backtest", str(root / "config.toml")]
             process = subprocess.run(command, capture_output=True, timeout=15)
             self.assertEqual(process.returncode, 0, process.stderr)
             destination = root / "backtest_output"

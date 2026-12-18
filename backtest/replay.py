@@ -16,10 +16,11 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from .analysis import Analysis, analyze
-from .config import integer
-from .data import daily_history_lookback, history_bar_limit, provider_chain, request
-from .models import DailyBar, Stock, validate_bars
+from stock_report.analysis import STRATEGY_ONE_MAX_SCORE, Analysis, analyze
+from stock_report.config import DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS, integer
+from stock_report.data import provider_chain, request
+from stock_report.models import HISTORY_BAR_LIMIT, DailyBar, Stock, validate_bars
+from stock_report.reversals import CONFIRMATION_BARS
 
 logger = logging.getLogger(__name__)
 HORIZONS = (1, 5, 10)
@@ -28,7 +29,6 @@ TRADE_WARMUP_DAYS = 60
 WARMUP_STATUS = "预热期，不交易"
 ACTIONS = {1: "看多", -1: "看空", 0: "不操作"}
 STRATEGY_NAMES = {"1": "策略一", "2": "策略二", "3": "策略三"}
-STRATEGY_ONE_AMOUNT_RATIOS = {1: 0.50, 2: 0.60, 3: 0.70, 4: 0.80, 5: 1.00}
 GAP_DIRECTIONS = {
     "向上突破跳空": 1, "向下跌破跳空": -1,
     "向上中继跳空": 1, "向下中继跳空": -1,
@@ -55,6 +55,17 @@ class Config:
     slippage_bps: float
     output_dir: Path
     history_csv: Path | None
+    strategy_one_confirmation_bars: int = DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS
+
+    @property
+    def history_limit(self) -> int:
+        return max(HISTORY_BAR_LIMIT, self.range_days + CONFIRMATION_BARS + 4,
+                   self.strategy_one_confirmation_bars + 20)
+
+    @property
+    def history_lookback(self) -> timedelta:
+        limit = self.history_limit
+        return timedelta(days=200 if limit == HISTORY_BAR_LIMIT else limit * 2)
 
     @classmethod
     def read(cls, path: Path) -> "Config":
@@ -90,8 +101,11 @@ class Config:
         history = path.parent / raw["history_csv"] if "history_csv" in raw else None
         if history and history.resolve() in {(output / name).resolve() for name in ("dayDetail.csv", "summary.csv")}:
             raise ValueError("历史行情文件和输出文件不能使用同一路径")
+        confirmation_bars = integer("STRATEGY_ONE_CONFIRMATION_BARS", DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS,
+                                    1, 360)
         return cls(Stock.parse(raw["stock"]), start, end, raw["system_version"],
-                   "".join(sorted(strategies)), amount, capital, days, fee, slippage, output, history)
+                   "".join(sorted(strategies)), amount, capital, days, fee, slippage, output, history,
+                   confirmation_bars)
 
 
 def load_history(config: Config) -> tuple[list[DailyBar], str]:
@@ -102,7 +116,7 @@ def load_history(config: Config) -> tuple[list[DailyBar], str]:
                     for row in csv.DictReader(file)]
         return validate_bars(bars, config.end, allow_previous=True), f"本地前复权CSV {config.history_csv.name}"
 
-    start = config.start - daily_history_lookback(history_bar_limit(config.range_days))
+    start = config.start - config.history_lookback
     timeout = integer("DATA_REQUEST_TIMEOUT", 60, 5, 300)
     best_partial = None
     best_coverage = 0
@@ -132,13 +146,22 @@ def coverage_matches(config: Config, first: date, last: date) -> bool:
     return first - config.start <= tolerance and config.end - last <= tolerance
 
 
+def strategy_one_direction(analysis: Analysis) -> int:
+    """Read the strategy's trigger reasons, which are present even at zero strength."""
+    if analysis.long_reasons:
+        return 1
+    if analysis.short_reasons:
+        return -1
+    return 0
+
+
 def signal_labels(analysis: Analysis, strategies: str) -> list[tuple[str, int]]:
     """Read daily-close signals, mapping strategy three's advisory labels to direction."""
     labels = []
     directions = {"做多": 1, "做空": -1}
-    if "1" in strategies and analysis.strategy_one_action in directions:
-        reasons = analysis.long_reasons if analysis.long_score else analysis.short_reasons
-        labels.append(("策略一·" + "、".join(reasons), directions[analysis.strategy_one_action]))
+    if "1" in strategies and (direction := strategy_one_direction(analysis)):
+        reasons = analysis.long_reasons if direction > 0 else analysis.short_reasons
+        labels.append(("策略一·" + "、".join(reasons), direction))
     if "2" in strategies and analysis.strategy_two.action in directions:
         labels.append(("策略二·" + analysis.strategy_two.reason, directions[analysis.strategy_two.action]))
     if "3" in strategies:
@@ -157,14 +180,11 @@ def signal_labels(analysis: Analysis, strategies: str) -> list[tuple[str, int]]:
 
 
 def strategy_one_amount_ratio(analysis: Analysis, strategies: str, direction: int) -> float:
-    """Map strategy one's 1-5 strength to the configured trade amount."""
-    if "1" not in strategies or direction == 0:
-        return 1.0
-    action = analysis.strategy_one_action
-    if (direction > 0 and action != "做多") or (direction < 0 and action != "做空"):
+    """Scale a matching strategy-one trade from 50% to 100% of the configured amount."""
+    if "1" not in strategies or direction == 0 or direction != strategy_one_direction(analysis):
         return 1.0
     score = analysis.long_score if direction > 0 else analysis.short_score
-    return STRATEGY_ONE_AMOUNT_RATIOS.get(score, 1.0)
+    return 0.5 + 0.5 * score / STRATEGY_ONE_MAX_SCORE
 
 
 @dataclass
@@ -243,8 +263,8 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
     bars = [history[index] for index in trading_indices]
     if not bars:
         raise ValueError("回测区间没有实际成交的日 K")
-    window = history_bar_limit(config.range_days)
-    lookback = daily_history_lookback(window)
+    window = config.history_limit
+    lookback = config.history_lookback
     portfolio = Portfolio(config)
     equity = [config.initial_capital]
     events = []
@@ -257,7 +277,8 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
         start = max(stop - window, bisect_left(dates, bar.date - lookback))
         if index == 0:
             warmup = history_index - start
-        analysis = analyze(history[start:stop], config.range_days, frequency="daily")
+        analysis = analyze(history[start:stop], config.range_days, frequency="daily",
+                           strategy_one_confirmation_bars=config.strategy_one_confirmation_bars)
         labels = signal_labels(analysis, config.strategies)
         if not labels:
             continue
@@ -325,6 +346,7 @@ def summarize(config: Config, bars: list[DailyBar], events: list[Event], equity:
         "系统版本": config.version, "策略": config.strategies,
         "行情来源": source, "区间覆盖": "首尾在容差内" if coverage_complete else "首尾覆盖有缺口",
         "周期窗口": config.range_days, "预热根数": warmup,
+        "策略一交叉确认根数": config.strategy_one_confirmation_bars,
         "初始本金": config.initial_capital, "每次交易金额": config.trade_amount,
         "手续费基点": config.fee_bps, "滑点基点": config.slippage_bps,
         "期末权益": round(equity[-1], 8), "累计盈亏": round(equity[-1] - equity[0], 8),
@@ -456,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         config = Config.read(args.config)
         history, source = load_history(config)
         bars, events, equity, warmup = replay(config, history)
-        if warmup < history_bar_limit(config.range_days) - 1:
+        if warmup < config.history_limit - 1:
             logger.warning("首个回测日前的日报窗口里有 %s 根日K，初期指标可能缺少预热数据", warmup)
         if not coverage_matches(config, bars[0].date, bars[-1].date):
             logger.warning("实际成交日覆盖 %s 至 %s，请核对上市、停牌或来源覆盖", bars[0].date, bars[-1].date)
@@ -472,7 +494,3 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     logger.info("已写入 %s，%d 个交易日，%d 个信号日", config.output_dir, len(bars), len(events))
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

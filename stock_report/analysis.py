@@ -74,10 +74,6 @@ class Analysis:
     def strategy_one_action(self) -> str:
         return "做多" if self.long_reasons else "做空" if self.short_reasons else "不操作"
 
-    @property
-    def strategy_one_action(self) -> str:
-        return "做多" if self.long_score else "做空" if self.short_score else "不操作"
-
 
 def moving_average(values: list[float], period: int) -> float | None:
     """Return the latest simple moving average, or None if history is short."""
