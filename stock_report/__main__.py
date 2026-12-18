@@ -96,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
             subject, text, html = render(results, target, report_errors, settings.range_days,
                                          settings.frequency, financing, erp=erp, charge=charge,
                                          fund_flows=fund_flows, valuations=valuations, index_rows=index_rows,
-                                         etf_flow=etf_flow)
+                                         etf_flow=etf_flow,
+                                         strategy_one_confirmation_bars=settings.strategy_one_confirmation_bars)
         except Exception as exc:
             report_errors += (f"报告生成失败：{type(exc).__name__}",)
             subject = f"股票日K收盘报告（报告生成异常）| {target}"

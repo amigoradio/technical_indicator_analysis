@@ -57,14 +57,6 @@ def provider_chain(stock: Stock) -> list[Provider]:
             and (p.name != "Baostock" or stock.exchange != "BJ")]
 
 
-def history_bar_limit(range_days: int) -> int:
-    return max(HISTORY_BAR_LIMIT, range_days + CONFIRMATION_BARS + 4)
-
-
-def daily_history_lookback(history_limit: int) -> timedelta:
-    return timedelta(days=200 if history_limit == HISTORY_BAR_LIMIT else history_limit * 2)
-
-
 def _worker(connection, provider: Provider, stock: Stock, start: date | None, end: date,
             frequency: str, history_limit: int) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
@@ -158,7 +150,9 @@ class DataService:
         try:
             providers = provider_chain(stock)
             weekly = self.settings.frequency == "weekly"
-            history_limit = history_bar_limit(self.settings.range_days)
+            # Leave prior bars available to calculate MACD at the start of the window.
+            history_limit = max(HISTORY_BAR_LIMIT, self.settings.range_days + CONFIRMATION_BARS + 4,
+                                self.settings.strategy_one_confirmation_bars + 20)
         except Exception as exc:
             logger.exception("%s 数据源路由失败", stock.code)
             return FetchResult(stock, [], error=f"数据源路由失败：{type(exc).__name__}")
@@ -175,7 +169,8 @@ class DataService:
                 request_scope = f"截至 {target} 的最近 {history_limit} 根周 K"
             else:
                 # Date-based weekly APIs need extra weeks to cover holiday gaps.
-                lookback = timedelta(weeks=history_limit + 8) if weekly else daily_history_lookback(history_limit)
+                lookback = (timedelta(weeks=history_limit + 8) if weekly else
+                            timedelta(days=200 if history_limit == HISTORY_BAR_LIMIT else history_limit * 2))
                 start = target - lookback
                 request_scope = f"{start} 至 {target}"
             for attempt in range(1, self.settings.attempts + 1):

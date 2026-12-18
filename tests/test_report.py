@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from email import policy
 import base64
@@ -49,6 +50,35 @@ class ReportTests(unittest.TestCase):
         self.assertIn("国家队大幅加仓", text)
         self.assertIn("总净申赎金额 +612.34 亿元", text)
         self.assertIn("沪深300ETF +310.12 亿元", html)
+
+    def test_report_shows_only_matching_volume_tags_below_price_position(self):
+        for volumes, expected in (
+            ([100] * 120 + [150, 140, 130], "【放量】"),
+            ([100] * 120 + [110, 120, 130], "【放量】【连续放量】"),
+            ([50] * 119 + [200, 150, 140, 130], "【放量】【连续缩量】"),
+            ([100, 110, 120, 130], "【连续放量】"),
+            ([130, 120, 110, 100], "【连续缩量】"),
+            ([100] * 120 + [150, 100, 130], ""),
+            ([90, 100, 100, 110], ""),
+            ([101, 102, 103], ""),
+        ):
+            for frequency, step in (("daily", 1), ("weekly", 7)):
+                with self.subTest(expected=expected, length=len(volumes), frequency=frequency):
+                    bars = [replace(bar(TARGET - timedelta(days=step * (len(volumes) - 1 - index))),
+                                    volume=volume)
+                            for index, volume in enumerate(volumes)]
+                    _, plain, html = render([FetchResult(Stock.parse("510300"), bars)], TARGET,
+                                            frequency=frequency)
+                    self.assertEqual([line for line in plain.splitlines() if line.startswith("【")],
+                                     [expected] if expected else [])
+                    if expected:
+                        self.assertIn(f"<p>{expected}</p>", html)
+                        self.assertLess(html.index("股价位置百分比"), html.index(f"<p>{expected}</p>"))
+                    else:
+                        for tag in ("【放量】", "【连续放量】", "【连续缩量】"):
+                            self.assertNotIn(tag, html)
+                    self.assertNotIn("连续3日放量", plain)
+                    self.assertNotIn("连续3日放量", html)
 
     def test_national_team_etf_flow_requires_twice_previous_average(self):
         self.assertEqual(_label(601, 300), "国家队大幅加仓")
@@ -226,7 +256,7 @@ class ReportTests(unittest.TestCase):
         ctx = sdk.QuoteContext.return_value
         ctx.history_candlesticks_by_offset.assert_called_once_with(
             symbol="00700.HK", period=sdk.Period.Week, adjust_type=sdk.AdjustType.ForwardAdjust,
-            forward=False, count=121, time=datetime(2026, 11, 9, 23, 59, 59),
+            forward=False, count=HISTORY_BAR_LIMIT, time=datetime(2026, 11, 9, 23, 59, 59),
         )
         ctx.history_candlesticks_by_date.assert_not_called()
         with patch.dict("sys.modules", {"longbridge.openapi": sdk}), patch.object(longbridge, "quote_request") as request:

@@ -1,6 +1,7 @@
 """Provider-independent analysis for the closing reports."""
 
 from dataclasses import dataclass
+from .config import DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS, DEFAULT_WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS
 from .models import DailyBar
 from .indicators import (
     AlignmentResult, SarResult, TrendResult, moving_average_alignment,
@@ -8,6 +9,15 @@ from .indicators import (
 )
 from .reversals import ReversalResult, strategy_three
 from .strategies import DirectionSignal, strategy_two
+
+STRATEGY_ONE_WEIGHTS = {
+    "alignment": 3,
+    "divergence": 3,
+    "zero_axis": 2,
+    "volume": 1,
+    "position": 1,
+}
+STRATEGY_ONE_MAX_SCORE = sum(STRATEGY_ONE_WEIGHTS.values())
 
 
 @dataclass(frozen=True)
@@ -19,6 +29,7 @@ class MacdResult:
     zone: str
     dif_history: tuple[float | None, ...] = ()
     crossover_history: tuple[str, ...] = ()
+    histogram_history: tuple[float | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,6 +68,11 @@ class Analysis:
     macd_divergences: tuple[str, ...] = ()
     rsi_divergences: tuple[str, ...] = ()
     strategy_three: ReversalResult = ReversalResult()
+    volume_trend: str = ""
+
+    @property
+    def strategy_one_action(self) -> str:
+        return "做多" if self.long_reasons else "做空" if self.short_reasons else "不操作"
 
     @property
     def strategy_one_action(self) -> str:
@@ -89,7 +105,9 @@ def macd_indicator(closes: list[float]) -> MacdResult:
     signals = [None] * (len(macd_values) - len(signal_compact)) + signal_compact
     macd = macd_values[-1] if macd_values else None
     signal = signals[-1] if signals else None
-    histogram = macd - signal if macd is not None and signal is not None else None
+    histograms = tuple(dif - dea if dif is not None and dea is not None else None
+                       for dif, dea in zip(macd_values, signals))
+    histogram = histograms[-1] if histograms else None
     crossovers = ["无"] * len(closes)
     # A touch does not count as a cross until DIF moves to the opposite side.
     last_side = 0
@@ -102,7 +120,8 @@ def macd_indicator(closes: list[float]) -> MacdResult:
         last_side = side
     zone = "0轴上方" if macd is not None and macd >= 0 else "0轴下方" if macd is not None else "未知"
     crossover = crossovers[-1] if crossovers else "无"
-    return MacdResult(macd, signal, histogram, crossover, zone, tuple(macd_values), tuple(crossovers))
+    return MacdResult(macd, signal, histogram, crossover, zone,
+                      tuple(macd_values), tuple(crossovers), histograms)
 
 
 def macd_price_divergences(bars: list[DailyBar], macd: MacdResult) -> tuple[str, ...]:
@@ -145,35 +164,84 @@ def price_position(closes: list[float], days: int) -> tuple[float | None, str]:
     return percentile, "底部" if percentile <= low else "顶部" if percentile >= high else "区间中部"
 
 
+def _strategy_one_confirmation(closes: list[float], latest_ma5: float | None, macd: MacdResult,
+                               confirmation_bars: int) -> tuple[str, int] | None:
+    crossovers = macd.crossover_history or (macd.crossover,)
+    histograms = macd.histogram_history or (macd.histogram,)
+    latest = len(closes) - 1
+    window = crossovers[-confirmation_bars:]
+    # The most recent cross replaces any pending confirmation in the other direction.
+    for age, crossover in enumerate(reversed(window)):
+        if crossover in ("金叉", "死叉"):
+            break
+    else:
+        return None
+
+    direction = 1 if crossover == "金叉" else -1
+    for index in range(max(5, latest - age), latest + 1):
+        offset = latest - index + 1
+        histogram = histograms[-offset] if offset <= len(histograms) else None
+        if histogram is None or direction * histogram <= 0:
+            continue
+        ma5 = latest_ma5 if index == latest else moving_average(closes[index - 4:index + 1], 5)
+        previous_ma5 = moving_average(closes[index - 5:index], 5)
+        if ma5 is None or previous_ma5 is None:
+            continue
+        if direction * (closes[index] - ma5) > 0 and direction * (ma5 - previous_ma5) > 0:
+            # A match on an earlier bar already consumed this cross.
+            return (crossover, age) if index == latest else None
+    return None
+
+
 def strategy_one(bars: list[DailyBar], averages: dict[int, float | None], macd: MacdResult,
-                 position: str) -> StrategyResult:
+                 position: str, *, frequency: str = "daily",
+                 confirmation_bars: int | None = None) -> StrategyResult:
     closes = [bar.close for bar in bars]
     volumes = [bar.volume for bar in bars]
-    ma5, previous_ma5 = averages[5], moving_average(closes[:-1], 5)
-    if ma5 is None or previous_ma5 is None:
+    ma5 = averages[5]
+    if confirmation_bars is None:
+        confirmation_bars = (DEFAULT_WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS if frequency == "weekly"
+                             else DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS)
+    confirmation = _strategy_one_confirmation(closes, ma5, macd, confirmation_bars)
+    if confirmation is None or ma5 is None:
         return StrategyResult(0, 0, (), ())
-    bullish = macd.crossover == "金叉" and closes[-1] > ma5 and ma5 > previous_ma5
-    bearish = macd.crossover == "死叉" and closes[-1] < ma5 and ma5 < previous_ma5
-    long_reasons: list[str] = ["金叉+收盘价高于MA5+MA5上行"] if bullish else []
-    short_reasons: list[str] = ["死叉+收盘价低于MA5+MA5下行"] if bearish else []
+    crossover, crossover_age = confirmation
+
+    ma10, ma20 = averages[10], averages[20]
+    average120 = volume_average(volumes, 120)
+    bonuses: list[tuple[str, str]] = []
+    dif_history = macd.dif_history or (macd.macd,)
+    crossover_dif = dif_history[-1 - crossover_age] if crossover_age < len(dif_history) else None
+    if crossover_dif is not None:
+        if crossover == "金叉" and crossover_dif > 0:
+            bonuses.append(("zero_axis", "金叉位于零轴上方"))
+        elif crossover == "死叉" and crossover_dif < 0:
+            bonuses.append(("zero_axis", "死叉位于零轴下方"))
+    if average120 is not None and volumes[-1] > average120:
+        bonuses.append(("volume", "量能高于前120根K线均量"))
+    cross_end = len(bars) - crossover_age
+    target_divergence = "底背离" if crossover == "金叉" else "顶背离"
+    if len(macd.dif_history) == len(bars) and target_divergence in price_divergences(
+        bars[:cross_end], macd.dif_history[:cross_end]
+    ):
+        bonuses.append(("divergence", f"交叉时DIF与价格{target_divergence}"))
+    bullish = crossover == "金叉"
+    if ma10 is not None and ma20 is not None:
+        if bullish and ma5 > ma10 > ma20:
+            bonuses.append(("alignment", "MA5、MA10、MA20多头排列"))
+        elif not bullish and ma5 < ma10 < ma20:
+            bonuses.append(("alignment", "MA5、MA10、MA20空头排列"))
+    if position == ("底部" if bullish else "顶部"):
+        bonuses.append(("position", f"处于区间{position}"))
+    score = sum(STRATEGY_ONE_WEIGHTS[key] for key, _ in bonuses)
+    reasons = tuple(f"{reason}（+{STRATEGY_ONE_WEIGHTS[key]}分）" for key, reason in bonuses)
     if bullish:
-        if len(volumes) > 1 and volumes[-1] > volumes[-2]: long_reasons.append("量能高于上一日")
-        average120 = volume_average(volumes, 120)
-        if average120 is not None and volumes[-1] > average120: long_reasons.append("量能高于前120日均量")
-        if closes[-1] > ma5 * 1.02: long_reasons.append("收盘价明显高于MA5")
-        if ma5 > previous_ma5 * 1.01: long_reasons.append("MA5明显上行")
-        if position == "底部": long_reasons.append("处于区间底部")
-    if bearish:
-        if len(volumes) > 1 and volumes[-1] > volumes[-2]: short_reasons.append("量能高于上一日")
-        if closes[-1] < ma5 * 0.98: short_reasons.append("收盘价明显低于MA5")
-        if sum(closes[-1] < value for value in averages.values() if value is not None) >= 2: short_reasons.append("收盘价低于多条均线")
-        if ma5 < previous_ma5 * 0.99: short_reasons.append("MA5明显下行")
-        if position == "顶部": short_reasons.append("处于区间顶部")
-    return StrategyResult(min(5, len(long_reasons)) if bullish else 0, min(5, len(short_reasons)) if bearish else 0,
-                          tuple(long_reasons), tuple(short_reasons))
+        return StrategyResult(score, 0, ("金叉+收盘价高于MA5+MA5上行", *reasons), ())
+    return StrategyResult(0, score, (), ("死叉+收盘价低于MA5+MA5下行", *reasons))
 
 
-def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "daily") -> Analysis:
+def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "daily",
+            strategy_one_confirmation_bars: int | None = None) -> Analysis:
     if not bars:
         raise ValueError("分析需要至少一根日 K")
     ordered = sorted(bars, key=lambda bar: bar.date)
@@ -181,14 +249,22 @@ def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "dai
     averages = {period: moving_average(closes, period) for period in (5, 10, 20)}
     macd = macd_indicator(closes)
     percentile, position = price_position(closes, range_days)
-    strategy = strategy_one(ordered, averages, macd, position)
+    strategy = strategy_one(ordered, averages, macd, position, frequency=frequency,
+                            confirmation_bars=strategy_one_confirmation_bars)
     volumes = [bar.volume for bar in ordered]
-    comparisons = [volumes[index] > volume_average(volumes[:index + 1], 120)
-                   for index in range(max(1, len(volumes) - 3), len(volumes))
-                   if volume_average(volumes[:index + 1], 120) is not None]
-    above_today = (volumes[-1] > volume_average(volumes, 120)
-                   if volume_average(volumes, 120) is not None else None)
-    above_three = all(comparisons) if len(comparisons) == 3 else None
+    average120 = volume_average(volumes, 120)
+    above_today = volumes[-1] > average120 if average120 is not None else None
+    above_three = None
+    if len(volumes) >= 123:
+        above_three = all(volumes[index] > sum(volumes[index - 120:index]) / 120
+                          for index in range(len(volumes) - 3, len(volumes)))
+    volume_trend = ""
+    if len(volumes) >= 4:
+        first, second, third, fourth = volumes[-4:]
+        if first < second < third < fourth:
+            volume_trend = "连续放量"
+        elif first > second > third > fourth:
+            volume_trend = "连续缩量"
     previous = ordered[-2].close if len(ordered) > 1 else None
     sar = sar_indicator(ordered)
     alignment = moving_average_alignment(ordered)
@@ -196,10 +272,11 @@ def analyze(bars: list[DailyBar], range_days: int = 60, *, frequency: str = "dai
     return Analysis(latest, (latest.close / previous - 1) * 100 if previous else None, averages,
                     macd.macd, macd.signal, macd.histogram,
                     f"{macd.zone}{macd.crossover}" if macd.crossover != "无" else macd.zone, macd.crossover, macd.zone,
-                    range_days, percentile, position, volume_average(volumes, 120), above_today, above_three,
+                    range_days, percentile, position, average120, above_today, above_three,
                     strategy.long_score, strategy.short_score, strategy.long_reasons, strategy.short_reasons,
                     sar, alignment, strategy_two(sar, alignment, trend, latest.close,
                                                   above_today), trend,
                     macd_price_divergences(ordered, macd),
                     price_divergences(ordered, trend.rsi_history),
-                    strategy_three(ordered, range_days, price_position, frequency=frequency))
+                    strategy_three(ordered, range_days, price_position, frequency=frequency),
+                    volume_trend=volume_trend)

@@ -6,8 +6,8 @@ from math import isfinite
 import re
 
 
-# The latest bar plus the 120 preceding bars used for the volume average.
-HISTORY_BAR_LIMIT = 121
+# Three recent bars plus 120 preceding bars for the oldest bar's volume average.
+HISTORY_BAR_LIMIT = 123
 
 
 @dataclass(frozen=True)
