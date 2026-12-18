@@ -1,0 +1,15 @@
+stock = "510300"
+start_date = 2021-01-01
+end_date = 2026-12-10
+system_version = "v1.0.0"
+strategies = "1"
+trade_amount = 10000
+
+# Optional settings
+# initial_capital = 100000
+# range_days = 60
+adjust_trade_amount_by_position = false
+# fee_bps = 0
+# slippage_bps = 0
+# output_dir = "backtest_output"
+# history_csv = "qfq_daily_history.csv"

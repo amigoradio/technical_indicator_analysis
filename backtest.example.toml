@@ -7,6 +7,7 @@ trade_amount = 10000
 
 # Optional settings
 # initial_capital = 100000
+# initial_capital = 0  # 不限制买入资金
 # range_days = 60
 # fee_bps = 0
 # slippage_bps = 0
