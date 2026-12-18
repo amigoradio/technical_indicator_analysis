@@ -50,6 +50,8 @@ LONGBRIDGE_ENABLE_OVERNIGHT	设置为 false
 LONGBRIDGE_PUSH_CANDLESTICK_MODE	K 线推送模式：realtime 或 confirmed（默认 realtime）
 
 PRICE_RANGE_DAYS	顶部/底部判断区间的 K 线根数（默认 60，允许 10-360）。20 根使用 20%/80% 阈值，60 根使用 18%/82%，120 根使用 15%/85%。
+STRATEGY_ONE_CONFIRMATION_BARS	日线策略一的金叉和死叉确认窗口（默认 3，允许 1-360）。交叉当天算第 1 根日 K，窗口内首次满足收盘价及 MA5 方向等条件时触发，反向交叉会结束旧窗口。
+WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS	周线策略一的金叉和死叉确认窗口（默认 1，允许 1-360）。交叉当周算第 1 根周 K，确认规则与日线相同。
 
 传统认证需同时提供三个 Secret。两种认证均提供时，完整的 API Key 三件套优先。OAuth 需同时提供 client ID 与缓存 Secret。如果只有 App Key 且无 Access Token，兼容将 App Key 视为 OAuth client ID。
 

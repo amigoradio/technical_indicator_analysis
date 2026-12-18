@@ -5,6 +5,8 @@ import os
 
 from .models import Stock
 
+DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS = 3
+DEFAULT_WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS = 1
 
 SMTP_PRESETS = {
     "qq.com": ("smtp.qq.com", 465),
@@ -44,6 +46,7 @@ class Settings:
     range_days: int = 60
     config_errors: tuple[str, ...] = ()
     frequency: str = "daily"
+    strategy_one_confirmation_bars: int = DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -88,7 +91,15 @@ class Settings:
         if frequency not in ("daily", "weekly"):
             config_errors.append("REPORT_FREQUENCY 仅支持 daily 或 weekly，已使用 daily")
             frequency = "daily"
+        if frequency == "weekly":
+            confirmation_bars = optional_integer(
+                "WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS", DEFAULT_WEEKLY_STRATEGY_ONE_CONFIRMATION_BARS, 1, 360)
+        else:
+            confirmation_bars = optional_integer(
+                "STRATEGY_ONE_CONFIRMATION_BARS", DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS, 1, 360)
         return cls(stocks, sender, password, receivers, value("EMAIL_SENDER_NAME", "可爱炒股小秘"),
                    host, port, security, optional_integer("DATA_REQUEST_TIMEOUT", 60, 5, 300),
                    optional_integer("DATA_RETRY_ATTEMPTS", 2, 1, 3),
-                   optional_integer("PRICE_RANGE_DAYS", 60, 10, 360), tuple(config_errors), frequency)
+                   optional_integer("PRICE_RANGE_DAYS", 60, 10, 360),
+                   config_errors=tuple(config_errors), frequency=frequency,
+                   strategy_one_confirmation_bars=confirmation_bars)

@@ -150,7 +150,9 @@ class DataService:
         try:
             providers = provider_chain(stock)
             weekly = self.settings.frequency == "weekly"
-            history_limit = max(HISTORY_BAR_LIMIT, self.settings.range_days + CONFIRMATION_BARS + 4)
+            # Leave prior bars available to calculate MACD at the start of the window.
+            history_limit = max(HISTORY_BAR_LIMIT, self.settings.range_days + CONFIRMATION_BARS + 4,
+                                self.settings.strategy_one_confirmation_bars + 20)
         except Exception as exc:
             logger.exception("%s 数据源路由失败", stock.code)
             return FetchResult(stock, [], error=f"数据源路由失败：{type(exc).__name__}")

@@ -5,7 +5,7 @@ import base64
 from io import BytesIO
 from html import escape
 
-from .analysis import Analysis, analyze
+from .analysis import STRATEGY_ONE_MAX_SCORE, Analysis, analyze
 from .charge import ChargeInfo
 from .data import FetchResult
 from .erp import ErpInfo
@@ -152,8 +152,11 @@ def _margin_chart(rows: tuple[tuple[date, float, float], ...]) -> str | None:
         return None
 
 
-def _volume_text(value: bool | None) -> str:
-    return "是" if value else "否" if value is not None else "数据不足"
+def _volume_text(analysis: Analysis) -> str:
+    tags = "【放量】" if analysis.volume_above_ma120_three_days else ""
+    if analysis.volume_trend:
+        tags += f"【{analysis.volume_trend}】"
+    return tags
 
 
 def _price_position_text(percentile: float | None, position: str) -> str:
@@ -258,7 +261,8 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
            fund_flows: dict[str, FundFlow] | None = None,
            valuations: dict[str, Valuation | None] | None = None,
            index_rows: list[tuple[str, ...]] | None = None,
-           etf_flow: EtfFlowInfo | None = None) -> tuple[str, str, str]:
+           etf_flow: EtfFlowInfo | None = None,
+           strategy_one_confirmation_bars: int | None = None) -> tuple[str, str, str]:
     period_name = "周K" if frequency == "weekly" else "日K"
     subject = f"股票{period_name}收盘报告 | {target}"
     groups = {"CN": [], "HK": []}
@@ -269,7 +273,8 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
         analysis_error = ""
         if result.bars:
             try:
-                analysis = analyze(result.bars, range_days, frequency=frequency)
+                analysis = analyze(result.bars, range_days, frequency=frequency,
+                                   strategy_one_confirmation_bars=strategy_one_confirmation_bars)
             except Exception as exc:
                 analysis_error = f"技术分析失败：{type(exc).__name__}"
         action = "不操作"
@@ -278,7 +283,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
         divergence = "无"
         change_text = "—"
         if analysis is not None:
-            action = "做多" if analysis.long_score else "做空" if analysis.short_score else "不操作"
+            action = analysis.strategy_one_action
             second_action = analysis.strategy_two.action
             third_summary = _strategy_three_text(analysis)
             if analysis.change_pct is not None:
@@ -452,11 +457,21 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                 if analysis.sar.recent_reversal != "无":
                     sar_text += f"（{analysis.sar.recent_reversal}）"
                 position_text = _price_position_text(analysis.range_percentile, analysis.range_position)
+                volume_text = _volume_text(analysis)
                 fund_text = (_fund_flow_text(fund_flows.get(result.stock.code))
                              if frequency == "daily" and fund_flows else "")
                 strategy_two_summary = f"策略二（SAR与均线）结论: {analysis.strategy_two.action}"
+                strategy_one_summary = f"策略一（MACD）结论: {action}"
+                strength_text = ""
+                if action in ("做多", "做空"):
+                    score = analysis.long_score if action == "做多" else analysis.short_score
+                    reasons = analysis.long_reasons if action == "做多" else analysis.short_reasons
+                    strength_text = f"（强度 {score}/{STRATEGY_ONE_MAX_SCORE}）"
+                    if reasons[1:]:
+                        strength_text += " 加分项：" + "、".join(reasons[1:])
+                    strategy_one_summary += strength_text
                 strategy_one_html = (f"<p><strong>策略一（MACD）结论：</strong>"
-                                     f"{_colored_action(action)}</p>")
+                                     f"{_colored_action(action)}{escape(strength_text)}</p>")
                 strategy_two_html = (f"<p><strong>策略二（SAR与均线）结论：</strong>"
                                      f"{_colored_action(analysis.strategy_two.action)}</p>")
                 if analysis.strategy_two.action in ("做多", "做空"):
@@ -471,9 +486,9 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                     f"收盘: {number(analysis.latest.close)}，涨跌: {number(analysis.change_pct)}%",
                     f"MACD: {macd_text}",
                     f"{analysis.range_days}根{period_name}股价位置百分比: {number(analysis.range_percentile)}%（{position_text}）",
-                    f"今日量能高于前120日均量: {_volume_text(analysis.volume_above_ma120)}；连续3日放量: {_volume_text(analysis.volume_above_ma120_three_days)}",
+                    *([volume_text] if volume_text else []),
                     *([f"资金情况：{fund_text}"] if fund_text else []),
-                    f"策略一（MACD）结论: {action}",
+                    strategy_one_summary,
                     sar_text,
                     f"均线排列: {analysis.alignment.direction}；K线位置: {analysis.alignment.candle_position}",
                     *rsi_details,
@@ -484,7 +499,7 @@ def render(results: list[FetchResult], target: date, errors: tuple[str, ...] = (
                     f"<p>收盘：{number(analysis.latest.close)}；涨跌：{number(analysis.change_pct)}%</p>",
                     f"<p>MACD：{escape(macd_text)}</p>",
                     f"<p>{analysis.range_days}根{period_name}股价位置百分比：{number(analysis.range_percentile)}%（{position_text}）</p>",
-                    f"<p>今日量能高于前120日均量：{_volume_text(analysis.volume_above_ma120)}；连续3日放量：{_volume_text(analysis.volume_above_ma120_three_days)}</p>",
+                    *([f"<p>{volume_text}</p>"] if volume_text else []),
                     _fund_flow_html(fund_text),
                     strategy_one_html,
                     f"<p>{_colored_sar_text(sar_text)}</p>",
