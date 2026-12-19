@@ -16,15 +16,16 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from stock_report.analysis import STRATEGY_ONE_MAX_SCORE, Analysis, analyze
+from stock_report.analysis import Analysis, analyze
 from stock_report.config import DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS, integer
 from stock_report.data import provider_chain, request
 from stock_report.models import HISTORY_BAR_LIMIT, DailyBar, Stock, validate_bars
 from stock_report.reversals import CONFIRMATION_BARS
 
 logger = logging.getLogger(__name__)
-HORIZONS = (1, 5, 10)
+HORIZONS = (5, 10)
 PRIMARY_HORIZON = 5
+STRATEGY_ONE_MIN_TRADE_SCORE = 6
 TRADE_WARMUP_DAYS = 60
 WARMUP_STATUS = "预热期，不交易"
 ACTIONS = {1: "看多", -1: "看空", 0: "不操作"}
@@ -36,9 +37,15 @@ GAP_DIRECTIONS = {
     "向上跳空假突破（诱多）": -1, "向下跳空假跌破（诱空）": 1,
     "向上衰竭跳空": -1, "向下衰竭跳空": 1,
 }
-LEGACY_DETAIL_COLUMNS = ("日期", "触发指标", "方向", "信号后1日涨跌幅%", "信号后5日涨跌幅%", "信号后10日涨跌幅%",
-                         "信号后5日结果", "成交日期", "成交状态", "成交金额", "成交价", "已实现盈亏")
-DETAIL_COLUMNS = ("id", "回测ID", "标的", "回测策略", "触发策略", *LEGACY_DETAIL_COLUMNS)
+DETAIL_ID_COLUMNS = ("回测ID", "标的", "回测策略", "触发策略")
+DETAIL_SIGNAL_COLUMNS = ("日期", "触发指标", "方向")
+DETAIL_OUTCOME_COLUMNS = ("信号后5日涨跌幅%", "信号后10日涨跌幅%", "信号后5日结果",
+                          "成交日期", "成交状态", "成交金额", "成交价", "已实现盈亏")
+DETAIL_COLUMNS = (*DETAIL_SIGNAL_COLUMNS[:1], *DETAIL_ID_COLUMNS, *DETAIL_SIGNAL_COLUMNS[1:], *DETAIL_OUTCOME_COLUMNS)
+LEGACY_ONE_DAY_COLUMN = "信号后1日涨跌幅%"
+LEGACY_DETAIL_COLUMNS = (*DETAIL_SIGNAL_COLUMNS, LEGACY_ONE_DAY_COLUMN, *DETAIL_OUTCOME_COLUMNS)
+PREVIOUS_DETAIL_COLUMNS = ("id", "回测ID", "标的", "回测策略", "触发策略", *DETAIL_SIGNAL_COLUMNS,
+                           *DETAIL_OUTCOME_COLUMNS)
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,7 @@ class Config:
     output_dir: Path
     history_csv: Path | None
     strategy_one_confirmation_bars: int = DEFAULT_STRATEGY_ONE_CONFIRMATION_BARS
+    stop_loss_pct: float = 0.0
 
     @property
     def history_limit(self) -> int:
@@ -93,6 +101,9 @@ class Config:
         capital = number("initial_capital", amount * 10)
         days = raw["range_days"] if "range_days" in raw else integer("PRICE_RANGE_DAYS", 60, 10, 360)
         fee, slippage = number("fee_bps", 0), number("slippage_bps", 0)
+        stop_loss_pct = number("stop_loss_pct", 0)
+        if not 0 <= stop_loss_pct < 100:
+            raise ValueError("stop_loss_pct 必须大于等于 0 且小于 100")
         if (amount <= 0 or (capital != 0 and amount > capital)
                 or capital < 0 or type(days) is not int or not 10 <= days <= 360
                 or not 0 <= fee < 10000 or not 0 <= slippage < 10000):
@@ -105,7 +116,7 @@ class Config:
                                     1, 360)
         return cls(Stock.parse(raw["stock"]), start, end, raw["system_version"],
                    "".join(sorted(strategies)), amount, capital, days, fee, slippage, output, history,
-                   confirmation_bars)
+                   confirmation_bars, stop_loss_pct)
 
 
 def load_history(config: Config) -> tuple[list[DailyBar], str]:
@@ -161,7 +172,9 @@ def signal_labels(analysis: Analysis, strategies: str) -> list[tuple[str, int]]:
     directions = {"做多": 1, "做空": -1}
     if "1" in strategies and (direction := strategy_one_direction(analysis)):
         reasons = analysis.long_reasons if direction > 0 else analysis.short_reasons
-        labels.append(("策略一·" + "、".join(reasons), direction))
+        score = analysis.long_score if direction > 0 else analysis.short_score
+        if score >= STRATEGY_ONE_MIN_TRADE_SCORE:
+            labels.append(("策略一·" + "、".join(reasons), direction))
     if "2" in strategies and analysis.strategy_two.action in directions:
         labels.append(("策略二·" + analysis.strategy_two.reason, directions[analysis.strategy_two.action]))
     if "3" in strategies:
@@ -179,14 +192,6 @@ def signal_labels(analysis: Analysis, strategies: str) -> list[tuple[str, int]]:
     return labels
 
 
-def strategy_one_amount_ratio(analysis: Analysis, strategies: str, direction: int) -> float:
-    """Scale a matching strategy-one trade from 50% to 100% of the configured amount."""
-    if "1" not in strategies or direction == 0 or direction != strategy_one_direction(analysis):
-        return 1.0
-    score = analysis.long_score if direction > 0 else analysis.short_score
-    return 0.5 + 0.5 * score / STRATEGY_ONE_MAX_SCORE
-
-
 @dataclass
 class Event:
     index: int
@@ -198,7 +203,8 @@ class Event:
     notional: float | None = None
     execution_price: float | None = None
     realized: float | None = None
-    amount_ratio: float = 1.0
+    is_stop: bool = False
+    buy_amount_ratio: float = 1.0
 
 
 class Portfolio:
@@ -211,12 +217,20 @@ class Portfolio:
         self.trade_amount = config.trade_amount
         self.fee = config.fee_bps / 10000
         self.slippage = config.slippage_bps / 10000
+        self.stop_loss = config.stop_loss_pct / 100
 
-    def execute(self, event: Event, bar: DailyBar) -> None:
-        price = bar.open * (1 + event.direction * self.slippage)
-        target_amount = self.trade_amount * event.amount_ratio
+    def stop_price(self) -> float | None:
+        if not self.stop_loss or not self.lots:
+            return None
+        basis = sum(quantity * unit_cost for quantity, unit_cost in self.lots)
+        return basis / self.shares * (1 - self.stop_loss)
+
+    def execute(self, event: Event, bar: DailyBar, *, stop_price: float | None = None) -> None:
+        reference_price = bar.open if stop_price is None else min(bar.open, stop_price)
+        price = reference_price * (1 + event.direction * self.slippage)
+        target_amount = self.trade_amount
         if event.direction > 0:
-            notional = target_amount
+            notional = target_amount * event.buy_amount_ratio
             cost = notional * (1 + self.fee)
             if not self.unlimited and self.cash < cost:
                 event.status = "资金不足"
@@ -231,13 +245,13 @@ class Portfolio:
             if not self.lots:
                 event.status = "无持仓"
                 return
-            shares = min(self.shares, target_amount / price)
+            shares = self.shares if event.is_stop else min(self.shares, target_amount / price)
             notional = shares * price
             proceeds = notional * (1 - self.fee)
             remaining, basis = shares, 0.0
-            while self.lots and remaining > 0:
+            while self.lots and (event.is_stop or remaining > 0):
                 quantity, unit_cost = self.lots.popleft()
-                consumed = min(quantity, remaining)
+                consumed = quantity if event.is_stop else min(quantity, remaining)
                 basis += consumed * unit_cost
                 remaining -= consumed
                 if quantity > consumed:
@@ -246,7 +260,13 @@ class Portfolio:
             self.cash += proceeds
             event.realized = proceeds - basis
         event.filled_on, event.notional = bar.date, notional
-        event.execution_price, event.status = price, "买入" if event.direction > 0 else "卖出"
+        event.execution_price = price
+        event.status = "止损卖出" if event.is_stop else "买入" if event.direction > 0 else "卖出"
+
+    def execute_stop(self, index: int, bar: DailyBar, stop_price: float) -> Event:
+        event = Event(index, ("持仓止损",), -1, {}, is_stop=True)
+        self.execute(event, bar, stop_price=stop_price)
+        return event
 
 
 def forward_return(bars: list[DailyBar], index: int, horizon: int, *, executable: bool = False) -> float | None:
@@ -270,8 +290,19 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
     events = []
     warmup = 0
     for index, (bar, history_index) in enumerate(zip(bars, trading_indices)):
-        if events and events[-1].index == index - 1 and events[-1].status == "待执行":
-            portfolio.execute(events[-1], bar)
+        pending = (events[-1] if events and events[-1].index == index - 1
+                   and events[-1].status == "待执行" else None)
+        stop_price = portfolio.stop_price()
+        if stop_price is not None and bar.open <= stop_price:
+            events.append(portfolio.execute_stop(index, bar, stop_price))
+            if pending is not None:
+                pending.status = "开盘止损取消"
+        else:
+            if pending is not None:
+                portfolio.execute(pending, bar)
+            stop_price = portfolio.stop_price()
+            if stop_price is not None and bar.low <= stop_price:
+                events.append(portfolio.execute_stop(index, bar, stop_price))
         equity.append(portfolio.cash + portfolio.shares * bar.close)
         stop = history_index + 1
         start = max(stop - window, bisect_left(dates, bar.date - lookback))
@@ -284,7 +315,6 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
             continue
         directions = {direction for _, direction in labels if direction}
         direction = next(iter(directions)) if len(directions) == 1 else 0
-        amount_ratio = strategy_one_amount_ratio(analysis, config.strategies, direction)
         future = {}
         for horizon in HORIZONS:
             value = forward_return(bars, index, horizon)
@@ -295,8 +325,10 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
             status = WARMUP_STATUS
         elif direction:
             status = "待执行" if index + 1 < len(bars) else "区间内无后续成交日"
+        half_amount_buy = (direction == 1 and "1" in config.strategies and analysis.long_reasons
+                           and analysis.long_score == STRATEGY_ONE_MIN_TRADE_SCORE)
         events.append(Event(index, tuple(dict.fromkeys(label for label, _ in labels)), direction, future,
-                            status=status, amount_ratio=amount_ratio))
+                            status=status, buy_amount_ratio=0.5 if half_amount_buy else 1.0))
     if portfolio.unlimited:
         equity = [value + portfolio.required_capital for value in equity]
     return bars, events, equity, warmup
@@ -304,7 +336,7 @@ def replay(config: Config, history: list[DailyBar]) -> tuple[list[DailyBar], lis
 
 def signal_results(bars: list[DailyBar], events: list[Event], start: int, end: int) -> tuple[list[float], float | None]:
     eligible = [event for event in events
-                if event.direction and event.status != WARMUP_STATUS
+                if not event.is_stop and event.direction and event.status != WARMUP_STATUS
                 and start <= event.index < end - PRIMARY_HORIZON]
     signed = [event.direction * forward_return(bars, event.index, PRIMARY_HORIZON, executable=True)
               for event in eligible]
@@ -323,6 +355,7 @@ def percent(value: float | None):
 def summarize(config: Config, bars: list[DailyBar], events: list[Event], equity: list[float],
               warmup: int, source: str) -> dict:
     count = len(bars)
+    signals = [event for event in events if not event.is_stop]
     realized = [event.realized for event in events if event.realized is not None]
     profits = [value for value in realized if value > 1e-8]
     losses = [value for value in realized if value < -1e-8]
@@ -347,8 +380,11 @@ def summarize(config: Config, bars: list[DailyBar], events: list[Event], equity:
         "行情来源": source, "区间覆盖": "首尾在容差内" if coverage_complete else "首尾覆盖有缺口",
         "周期窗口": config.range_days, "预热根数": warmup,
         "策略一交叉确认根数": config.strategy_one_confirmation_bars,
+        "策略一交易最低强度": STRATEGY_ONE_MIN_TRADE_SCORE if "1" in config.strategies else None,
         "初始本金": config.initial_capital, "每次交易金额": config.trade_amount,
         "手续费基点": config.fee_bps, "滑点基点": config.slippage_bps,
+        "止损比例%": config.stop_loss_pct,
+        "止损笔数": sum(event.is_stop for event in events),
         "期末权益": round(equity[-1], 8), "累计盈亏": round(equity[-1] - equity[0], 8),
         "累计收益%": percent(performance - 1) if performance is not None else None,
         "年化收益%": percent(performance ** (252 / max(1, count - active_start)) - 1)
@@ -362,7 +398,7 @@ def summarize(config: Config, bars: list[DailyBar], events: list[Event], equity:
             for event in events),
         "最大回撤%": percent(drawdown) if performance is not None else None,
         "夏普比率": round(mean(daily_returns) / volatility * sqrt(252), 8) if volatility else None,
-        "总信号数量": len(events), "方向信号数量": sum(bool(event.direction) for event in events),
+        "总信号数量": len(signals), "方向信号数量": sum(bool(event.direction) for event in signals),
         "可评价信号数量": len(signed), "成功信号数量": correct,
         "假信号比例%": percent(1 - correct / len(signed)) if signed else None,
         "信号平均方向收益%": percent(mean(signed)) if signed else None,
@@ -410,15 +446,15 @@ def triggered_strategies(labels: str) -> str:
 
 def detail_rows(config: Config, run_id: str, bars: list[DailyBar], events: list[Event]):
     for event in events:
-        outcome = forward_return(bars, event.index, PRIMARY_HORIZON, executable=True)
+        outcome = None if event.is_stop else forward_return(bars, event.index, PRIMARY_HORIZON, executable=True)
         outcome_label = None
         if event.direction and outcome is not None and event.status != WARMUP_STATUS:
             outcome_label = "成功" if event.direction * outcome > 1e-12 else "假信号"
         labels = " | ".join(event.labels)
         day = bars[event.index].date
-        yield dict(zip(DETAIL_COLUMNS, (f"{run_id}-{day.isoformat()}", run_id, config.stock.code,
-                   config.strategies, triggered_strategies(labels), day, labels, ACTIONS[event.direction],
-                   *(percent(event.future.get(day)) for day in HORIZONS), outcome_label, event.filled_on, event.status,
+        yield dict(zip(DETAIL_COLUMNS, (day, run_id, config.stock.code, config.strategies,
+                   triggered_strategies(labels), labels, ACTIONS[event.direction],
+                   *(percent(event.future.get(horizon)) for horizon in HORIZONS), outcome_label, event.filled_on, event.status,
                    event.notional, event.execution_price, event.realized)))
 
 
@@ -428,14 +464,16 @@ def append_detail(path: Path, rows) -> None:
         with path.open(encoding="utf-8-sig", newline="") as file:
             reader = csv.DictReader(file)
             columns = tuple(reader.fieldnames or ())
-            if columns not in (LEGACY_DETAIL_COLUMNS, DETAIL_COLUMNS):
+            if columns not in (LEGACY_DETAIL_COLUMNS, PREVIOUS_DETAIL_COLUMNS, DETAIL_COLUMNS):
                 raise ValueError(f"{path.name} 表头无法识别")
             legacy_run = f"legacy-{uuid4().hex}" if columns == LEGACY_DETAIL_COLUMNS else None
             for index, row in enumerate(reader, 1):
                 if None in row or None in row.values():
                     raise ValueError(f"{path.name} 第 {index + 1} 行列数不匹配")
+                row.pop(LEGACY_ONE_DAY_COLUMN, None)
+                row.pop("id", None)
                 if legacy_run:
-                    row.update(id=f"{legacy_run}-{index}", 回测ID=legacy_run,
+                    row.update(回测ID=legacy_run,
                                标的="", 回测策略="", 触发策略=triggered_strategies(row["触发指标"]))
                 existing.append(row)
     write_csv(path, DETAIL_COLUMNS, (*existing, *rows))
@@ -492,5 +530,6 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, Timeout, TypeError, ValueError, KeyError) as exc:
         logger.error("回测失败 %s", exc)
         return 1
-    logger.info("已写入 %s，%d 个交易日，%d 个信号日", config.output_dir, len(bars), len(events))
+    logger.info("已写入 %s，%d 个交易日，%d 个信号日，%d 次止损",
+                config.output_dir, len(bars), summary["总信号数量"], summary["止损笔数"])
     return 0
